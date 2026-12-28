@@ -2222,9 +2222,9 @@ def decode_one(words: list[int], i: int, pc: int) -> tuple[str, int]:
                 vb = (w1 & 3) | (((w1 >> 13) & 1) << 2) | 8
                 vd = (w1 >> 9) & 0xF
                 return f"   VB.{name}{{8op}} {format_vreg(va)}, {format_vreg(vb)}, {format_vreg(vd)}", 3
-        if (v & 0xFFFE) == 0xC7C0 and (w1 & 0x7F07) == 0x4000 and (w2 & 0xFFFC) == 0x3E00:
+        if (v & 0xFFFE) == 0xC7C0 and (w1 & 0x7E07) == 0x4000 and (w2 & 0xFFFC) == 0x3E00:
             ptr = (w1 >> 3) & 7
-            mode = "+s0" if (w1 & 0xC0) == 0xC0 else ""
+            mode = {0x000: "", 0x0C0: "+s0", 0x100: "+s1", 0x140: "+s2", 0x180: "+s3"}.get(w1 & 0x1C0, "+?")
             if v == 0xC7C1 and (w1 & 0x8000):
                 vo = w2 & 3
                 return f"   LS0.vstdw{{8dw}} vo{vo}[0], (r{ptr}){mode}", 3
