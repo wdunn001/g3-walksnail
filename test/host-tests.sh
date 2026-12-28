@@ -55,4 +55,6 @@ $CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c $SIM test/avat
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 # IQ recorder library and its PC reader
 bash test/lane-iqrecorder.sh
+# DSP toolchain: assembler and simulator
+bash test/lane-dsptests.sh
 echo ALL HOST TESTS OK
