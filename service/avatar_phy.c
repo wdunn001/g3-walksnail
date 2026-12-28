@@ -28,8 +28,8 @@ static void make(avatar_phy *t) {
         a[n] = n < 11 ? a0[n] : (uint8_t)(a[n - 9] ^ a[n - 11]);
     }
     for (int c = 0; c < AVATAR_START_TONES; c++) {
-        const int one = a[1876 - c] ^ (c < 432) ^ (c == AVATAR_START_TONES - 1);
-        t->start[c] = one ? -1 : 1;
+        const int one = a[1876 - c] ^ (c == AVATAR_START_TONES - 1);
+        t->start[c] = one ? 1 : -1;
     }
     for (int ports = 1; ports <= 2; ports++) {
         for (int n = 0; n < 3; n++) {
