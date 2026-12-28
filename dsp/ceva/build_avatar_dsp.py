@@ -584,12 +584,174 @@ def check_jobs(what: tuple) -> str:
 JOBS = [(2, 0, 16, 0, 2), (2, 0, 8, 3, 1), (3, 0, 16, 1, 1), (4, 0, 8, 2, 1), (2, 2, 8, 0, 1), (3, 2, 8, 1, 1), (4, 2, 16, 1, 1), (4, 1, 8, 0, 1)]
 
 
+def engine_code() -> ctypes.CDLL:
+    """The AP's scheduler, a sender and the C receiver"""
+    with tempfile.TemporaryDirectory() as tmp:
+        lib = Path(tmp) / "engine.so"
+        subprocess.run(["cc", "-std=c11", "-O2", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "include"), "-I", str(ROOT / "gen"), "-o", str(lib),
+                        *(str(ROOT / "service" / x) for x in (*af.SOURCES, "avatar_dsp.c", "ar8030_ldpc.c")),
+                        str(ROOT / "test" / "avatar_sim.c"), str(ROOT / "test" / "avatar_engine_lib.c"), "-lm"], check=True)
+        return ctypes.CDLL(str(lib))
+
+
+PLANNED = ((M.carrier, 384), (M.delay, 384), (FETCH, 24), (job("ROW"), 8), (job("FOLLOW"), 12))     # what the M7 may write while a job that is no row runs
+CHIP = 1.42                 # the goggles' packets against the simulator's: docs/avatar/DSP.md
+JOB_FN = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_uint32, ctypes.c_int64)
+SAMPLES_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int64)
+
+
+class Radio:
+    """The AP's own scheduler with the DSP in the simulator behind it, and a ring that runs on by itself: what a job fetches is what is there at that time"""
+    def __init__(self, mod: int, ports: int, bits: int, antenna: int, slow: float) -> None:
+        self.c, front = engine_code(), af.c_code()
+        self.mod, self.ports, self.bits, self.antenna, self.slow = mod, ports, bits, antenna, slow
+        built = build(front)
+        self.a, self.s = built[2], booted(built)
+        t = af.Front.__new__(af.Front)
+        t.t, t.mod = af.Tables(), mod
+        front.avatar_front_tables_make(ctypes.byref(t.t), mod, ports)
+        kinds, cells = kinds_and_cells(t)
+        tables = ctypes.create_string_buffer(TABLES_BYTES)
+        assert self.c.avatar_dsp_tables(tables) == 0
+        assert tables.raw[(mod - 2) * KINDS:][:KINDS] == kinds and tables.raw[CELLS_AT[mod, ports]:][:len(cells)] == cells
+        self.s.load_bytes(TABLES, tables.raw)                   # as the goggles make them
+        view = lambda f, n: np.ctypeslib.as_array(ctypes.cast(self.pointer(f), ctypes.POINTER(ctypes.c_uint8)), (n,))
+        self.dmem, self.new, self.shared = view("engine_test_dmem", 0x7E000), view("engine_test_new", 0x7E000), view("engine_test_shared", 0x20000)
+        self.place, self.x, self.busy, self.jobs = 54321, np.zeros((0, 2), np.int16), 0.0, 0
+        self.hooks = JOB_FN(self.job), SAMPLES_FN(self.samples)
+        self.c.engine_test_init(self.place, 6, *self.hooks)
+
+    def pointer(self, name: str) -> int:
+        f = getattr(self.c, name)
+        f.restype = ctypes.c_void_p
+        return f()
+
+    def ring(self, index: np.ndarray, now: int) -> np.ndarray:
+        """The antenna's samples at these places of the ring, at this time"""
+        n = now - 1 - (now - 1 + self.place - index) % RING_SAMPLES
+        ok, out = (n >= 0) & (n < len(self.x)), np.zeros((len(index), 2), np.int16)
+        out[ok] = self.x[n[ok]]
+        return out
+
+    def samples(self, to: int, index: int, n: int, kind: int, word_: int, now: int) -> None:
+        assert (kind, word_) == ((0, self.antenna) if self.bits == 16 else (1 + self.antenna % 2, self.antenna // 2))
+        assert index % 64 == n % 64 == 0 and index + n <= RING_SAMPLES
+        ctypes.memmove(to, self.ring(np.arange(index, index + n), now).tobytes(), 4 * n)
+
+    def fetched(self, now: int) -> None:
+        rnd = np.random.default_rng(now)
+        for piece in (0, 8):
+            at_, size = struct.unpack("<2I", self.s.dump_bytes(FETCH + piece, 8))
+            if not size:
+                continue
+            assert RING <= at_ and at_ + size <= RING + 8 * RING_SAMPLES and at_ % 16 == size % 16 == 0
+            v = self.ring(np.arange((at_ - RING) // 8, (at_ - RING + size) // 8), now)
+            if self.bits == 16:
+                ring = rnd.integers(-32768, 32768, (len(v), 4), np.int16)
+            else:
+                v, ring = v >> 4, rnd.integers(-128, 128, (len(v), 8), np.int8)
+            ring[:, 2 * self.antenna:][:, :2] = v
+            self.s.load_bytes(at_, ring.tobytes())
+
+    def job(self, op: int, now: int) -> float:
+        s, new = self.s, np.flatnonzero(self.new[::4])
+        for i in new:
+            if 4 * i not in (MB_OP, MB_JOBS):
+                s.load_bytes(int(4 * i), self.dmem[4 * i:4 * i + 4].tobytes())
+        self.new[:] = 0
+        name, kept = OPS[op - 1], []
+        if name in ("row", "start", "respond"):
+            self.fetched(now)
+        elif name != "follow":
+            kept = [s.dump_bytes(at_, n) for at_, n in PLANNED]
+            for at_, n in PLANNED:
+                s.load_bytes(at_, b"\xEF\xBE\xAD\xDE" * (n // 4))
+        took = run_op(s, self.a, op)
+        for (at_, n), was in zip(PLANNED, kept):
+            assert s.dump_bytes(at_, n) == b"\xEF\xBE\xAD\xDE" * (n // 4), (name, hex(at_))
+            s.load_bytes(at_, was)
+        for at_, n in ((M.out, 32), (M.fails, 4), (M.tries, 4), *([(M.cir[0], 12288)] if name == "respond" else ())):
+            self.dmem[at_:at_ + n] = np.frombuffer(s.dump_bytes(at_, n), np.uint8)
+        if name == "pair":
+            to = s.read_u32(MB_TO)
+            self.shared[to - BOUNCE:to - BOUNCE + RESULT] = np.frombuffer(s.dump_bytes(to, RESULT), np.uint8)
+        samples = took * CHIP * self.slow / af.RATE * 22.4
+        self.busy += samples
+        self.jobs += 1
+        return samples
+
+
+def check_schedule(what: tuple) -> str:
+    """Bursts from the ring to corrected words, scheduled by the AP's own code"""
+    mod, ports, off, bits, antenna, snr, ppm, slow, bursts, whole = what          # whole: every word must come out right
+    r, period, n = Radio(mod, ports, bits, antenna, slow), 160452, 126976
+    c, words, said = r.c, 8 * BITS[mod], []
+    r.x = np.zeros((bursts * period + n, 2), np.int16)
+    data = np.zeros((bursts, 4, 48 * 144), np.uint8)
+    windows = []
+    for k in range(bursts):
+        x = np.zeros((n, 2), np.int16)
+        ptr = lambda v: v.ctypes.data_as(ctypes.c_void_p)
+        c.engine_test_air(mod, ports, off, ctypes.c_double(snr), ctypes.c_double(3000.0 - 9000 * k), ctypes.c_double(ppm), 5120 + 200 - 300 * k, ctypes.c_uint64(11 + k), ptr(x), n, ptr(data[k]))
+        x = np.clip(x, -2048, 2047)
+        if bits == 8:
+            x = x >> 4 << 4
+        at_ = k * period + (-(k * period + r.place)) % 128
+        r.x[at_:at_ + n] = x
+        windows.append((at_, x))
+    dsp = (mod - 1) | (4 | off << 3 if ports == 2 else 0) | antenna << 5
+    slot, good, lock, ref = ctypes.c_uint32(), (ctypes.c_uint64 * 4)(), (ctypes.c_int32 * 6)(), np.zeros((4, 48 * 144), np.uint8)
+    c.engine_test_burst.restype, c.avatar_dsp_block.restype = ctypes.c_int64, ctypes.c_uint64
+    for k, (at_, x) in enumerate(windows):
+        r.busy = 0
+        until = at_ + period - 2048
+        end = c.engine_test_burst(ctypes.c_int64(at_), ctypes.c_int64(until), dsp, int(bits == 16), 13000, k)
+        assert end <= until + 300, (what, end - until)
+        assert c.engine_test_reference(ptr(x), n, 5120 - 1024, 5120 + 1024, mod, ports, good, ptr(ref), lock) == (off if ports == 2 else 2)
+        right = missed = passes = 0
+        for b in range(4):
+            assert c.engine_test_block(ctypes.byref(slot))
+            body = r.shared[slot.value:slot.value + SLOT].tobytes()
+            rec = struct.unpack_from("<16I", body, words // 2 * RESULT)
+            assert rec[0] == 0x42514957 and rec[1] == k and rec[2] & 0xFFFF == (b | dsp << 8), (what, rec)
+            assert list(np.int32(np.uint32(rec[8:12]))) == list(lock)[:4] and rec[12] == lock[4] & 0xFFFF | (lock[5] & 0xFFFF) << 16
+            out = np.zeros(48 * 144, np.uint8)
+            got = c.avatar_dsp_block(body, words // 2, ctypes.c_uint64(rec[3] | rec[4] << 32), ptr(out))
+            assert got == rec[3] | rec[4] << 32
+            for w in range(words):
+                if got >> w & 1:
+                    assert (out[144 * w:][:144] == data[k, b][144 * w:][:144]).all(), (what, k, b, w)
+                    right += 1
+                elif good[b] >> w & 1:                  # C has it: then there was no time for it, or not for as many passes
+                    missed += 1
+                    assert not whole, (what, k, b, w, [hex(v) for v in rec])
+                assert not got >> w & 1 or rec[5] >> w % (words // 2) & 1
+            assert bool(rec[2] >> 16 & 6) == (bin(rec[5]).count("1") < words // 2)
+            passes += rec[6]
+        assert not c.engine_test_block(ctypes.byref(slot))
+        said.append(f"{right} of {4 * words} words, {sum(bin(g).count('1') for g in good)} in C, {missed} of them missing, {passes} passes; DSP busy {100 * r.busy / period:.0f}% of the time, "
+                    f"done {np.int32(np.uint32(rec[7])) / 22400:.2f} ms after the burst's end")
+        assert not whole or right == 4 * words, (what, said)
+    return f"scheduled by the AP's code: {MODS[mod]:5} {ports} port(s), off {off}, {bits} bits, {snr} dB, clock {ppm} ppm off, DSP {slow} times slower than it is: " + "; ".join(said)
+
+
+SCHEDULES = [(2, 1, 0, 8, 1, 14, 20, 1, 2, True), (3, 1, 0, 16, 0, 20, 20, 1, 1, True), (4, 1, 0, 8, 2, 28, 20, 1, 1, True), (2, 2, 0, 8, 3, 14, 20, 1, 1, True), (3, 2, 2, 8, 0, 20, 20, 1, 1, True),
+             (4, 2, 0, 16, 1, 28, 3, 1, 1, True),
+             # what there is no time for is left out: a clock so far off that the first block needs four passes; a slower DSP, much slower; a weak signal
+             (4, 2, 0, 8, 1, 28, 20, 1, 1, False), (4, 1, 0, 8, 0, 22, 20, 1.6, 2, False), (2, 1, 0, 8, 0, 9, 20, 3, 1, False), (2, 1, 0, 8, 0, 3.5, 20, 1, 1, False)]
+
+
 def run(work: tuple) -> str:
     return work[0](work[1])
 
 
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] == ["schedule"]:
+        with ProcessPoolExecutor(4) as pool:
+            for line in pool.map(check_schedule, [SCHEDULES[int(i)] for i in args[1:]]):
+                print(line, flush=True)
+        return 0
     if args == ["search"]:
         with ProcessPoolExecutor(4) as pool:
             for name, how in zip(OWN, pool.map(af.best, OWN, [200] * len(OWN))):
@@ -599,9 +761,9 @@ def main() -> int:
     c = af.c_code()
     boot, image, a, words, _ = build(c)
     if "write" not in args:
-        work = [(check_jobs, j) for j in JOBS]
+        work = [(check_jobs, j) for j in JOBS] + [(check_schedule, j) for j in SCHEDULES]
         if some:
-            work = [(check_jobs, JOBS[0]), (check_jobs, JOBS[4])]
+            work = [(check_jobs, JOBS[0]), (check_jobs, JOBS[4]), (check_schedule, SCHEDULES[0])]
         with ProcessPoolExecutor(4) as pool:
             for line in pool.map(run, work):
                 print(line, flush=True)
