@@ -31,7 +31,11 @@ python3 test/avatar_fft_dsp.py
 run avatar_rx_test -O2 $AVATAR test/avatar_sim.c
 $CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}'
-python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --cfo 7000 --snr 17
+python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 7000 \
+    qpsk_1port qpsk_2port 16qam_1port 16qam_2port 64qam_1port 64qam_2port qpsk_2port_both bpsk1_2port_both bpsk2_2port_both ref_link ref_link2 ref_bind ref_bind2 ref_video
+# one block without a start signal: nothing in it tells the carrier
+python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 0 ref_qpsk ref_16qam ref_64qam
+python3 test/avatar_clean_test.py /tmp/avatar_iq_file
 $CC -O2 -fsanitize=undefined service/avatar_stream.c test/avatar_stream_test.c -o /tmp/avatar_stream_test
 timeout 120 /tmp/avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
 $CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c test/avatar_sim.c test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm

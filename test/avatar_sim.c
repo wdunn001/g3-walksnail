@@ -356,6 +356,7 @@ int sim_float_receive(const sim_float *how, const sim_path *truth, const sim_bur
             if (m > best) best = m, turn = c, at = s;
         }
         step = carg(turn) / TAU / 1024;
+        step += rint((truth->carrier_hz / AVATAR_RATE_HZ - step) * 1024) / 1024; /* which of the circles: told */
         double power[1024] = { 0 };
         for (int a = 0; a < ants; a++) {
             memset(v, 0, 1024 * sizeof *v);

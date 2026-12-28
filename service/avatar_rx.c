@@ -54,7 +54,7 @@ int avatar_find(const avatar_ci16 *const *x, int ants, int n, int from, int to, 
     int down = 0;
     while (most >> down > 2047) down++;
     /* each step's sums, 1/64: a window's stay within 31 bits */
-    avatar_ci32 *with = malloc((size_t)steps * sizeof *with);
+    avatar_ci32 (*with)[AVATAR_ANTS] = malloc((size_t)steps * sizeof *with);
     int32_t (*own)[AVATAR_ANTS] = malloc((size_t)(steps + ON) * sizeof *own);
     if (!with || !own) abort();
     memset(with, 0, (size_t)steps * sizeof *with);
@@ -62,7 +62,7 @@ int avatar_find(const avatar_ci16 *const *x, int ants, int n, int from, int to, 
     for (int a = 0; a < ants; a++) {
         for (int s = 0; s < steps; s++) {
             const step_sums one = one_step(x[a] + from + s * AVATAR_FIND_STEP, down);
-            with[s].i += one.with.i >> 6, with[s].q += one.with.q >> 6;
+            with[s][a] = (avatar_ci32){ one.with.i >> 6, one.with.q >> 6 };
             own[s][a] = one.own >> 6;
         }
         for (int s = steps; s < steps + ON; s++) {
@@ -79,18 +79,24 @@ int avatar_find(const avatar_ci16 *const *x, int ants, int n, int from, int to, 
     }
     int best = -1, metric = 0;
     for (int s = 0; s < starts && (best < 0 || s < best + GROUP); s++) {
-        int64_t i = 0, q = 0, early = 0, late = 0;
-        for (int k = 0; k < WIDE; k++) {
-            i += with[s + k].i, q += with[s + k].q;
-            for (int a = 0; a < ants; a++) early += own[s + k][a], late += own[s + k + ON][a];
+        /* Each antenna by its own power, so that a noisy one does not drown the others: all together, or the best one alone */
+        int64_t i[AVATAR_ANTS + 1] = { 0 }, q[AVATAR_ANTS + 1] = { 0 }; /* Q15; the last one is the sum */
+        int heard = 0, m = 0, from_which = 0;
+        for (int a = 0; a < ants; a++) {
+            int64_t power = 0;
+            for (int k = 0; k < WIDE; k++) i[a] += with[s + k][a].i, q[a] += with[s + k][a].q, power += (int64_t)own[s + k][a] + own[s + k + ON][a];
+            power >>= 1;
+            if (!power) continue;
+            i[a] = i[a] * 32768 / power, q[a] = q[a] * 32768 / power;
+            i[ants] += i[a], q[ants] += q[a], heard++;
         }
-        const uint64_t both = (uint64_t)early * (uint64_t)late;
-        if (!both) continue;
-        uint64_t m = (uint64_t)(i * i + q * q) / ((both >> 15) + 1u);
-        m = m > 32768u ? 32768u : m;
-        if (m < 2048u || (int)m <= metric) continue; /* 1/16: a signal 5 dB below the noise */
-        metric = (int)m, best = s;
-        f->lag = avatar_angle(i, q);
+        for (int a = 0; a <= ants && heard; a++) {
+            const int by = a == ants ? heard : 1, one = (int)((i[a] * i[a] + q[a] * q[a]) / (32768 * by * by));
+            if (one > m) m = one, from_which = a;
+        }
+        if (m < 1024 || m <= metric) continue; /* 1/32: a signal 7 dB below the noise */
+        metric = m, best = s;
+        f->lag = avatar_angle(i[from_which], q[from_which]);
         f->power = 0;
         for (int a = 0; a < ants; a++) {
             uint64_t p = 0;
@@ -117,15 +123,27 @@ static c16 sample(const avatar_lock *l, const c16 *x, int a, int n, int at) {
     return (c16){ avatar_clip(scaled(x[at].i, l->up) - l->dc[a].i, 16383), avatar_clip(scaled(x[at].q, l->up) - l->dc[a].q, 16383) };
 }
 
+/* RMS of I and of Q 2048 to 4095: |x|^2 is 2^23 to 2^25 */
+static int scale_of(uint32_t power) {
+    const int p = avatar_log2(power), up = p < 0 ? 0 : p > 24 ? -((p - 23) / 2) : (24 - p) / 2;
+    return up > 14 ? 14 : up;
+}
+
+static void begin(avatar_burst *b) {
+    b->step = b->lock.step;
+    b->late = b->rate = 0;
+    b->phase = 0;
+    b->window = b->lock.start + AVATAR_START + AVATAR_CP - AVATAR_EARLY;
+    b->signal = b->noise = 0;
+    for (int a = 0; a < AVATAR_ANTS; a++) b->weight[a] = 32768;
+}
+
 int avatar_lock_on(avatar_burst *b, const avatar_ci16 *const *x, int n, const avatar_found *f) {
     enum { N = AVATAR_START_SYM, SKIP = N / 2, DC = 2048, GAP = AVATAR_QUIET - DC };
     const avatar_phy *phy = avatar_phy_get();
     avatar_lock *l = &b->lock;
     memset(l, 0, sizeof *l);
-    /* RMS of I and of Q 2048 to 4095: |x|^2 is 2^23 to 2^25 */
-    const int p = avatar_log2(f->power);
-    l->up = p < 0 ? 0 : p > 24 ? -((p - 23) / 2) : (24 - p) / 2;
-    if (l->up > 14) l->up = 14;
+    l->up = scale_of(f->power);
     if (f->at >= AVATAR_QUIET) {
         for (int a = 0; a < b->cfg.ants; a++) {
             int32_t i = 0, q = 0;
@@ -181,13 +199,22 @@ int avatar_lock_on(avatar_burst *b, const avatar_ci16 *const *x, int n, const av
     if (l->peak < 16u * (l->mean ? l->mean : 1u)) return -1;
     l->start = f->at - SKIP + (best < 0 ? best + N : best);
     l->step = step + best_w * (1 << 22);
-    b->step = l->step;
-    b->late = b->rate = 0;
-    b->phase = 0;
-    b->window = l->start + AVATAR_START + AVATAR_CP - AVATAR_EARLY;
-    b->signal = b->noise = 0;
-    for (int a = 0; a < AVATAR_ANTS; a++) b->weight[a] = 32768;
+    begin(b);
     return 0;
+}
+
+void avatar_lock_at(avatar_burst *b, const avatar_ci16 *const *x, int n, int start) {
+    uint64_t most = 1;
+    const int from = start + AVATAR_START + b->cfg.first * AVATAR_SYM;
+    for (int a = 0; a < b->cfg.ants; a++) {
+        uint64_t p = 0;
+        for (int k = from; k < from + AVATAR_SYM && k < n; k++) p += (uint64_t)(x[a][k].i * x[a][k].i) + (uint64_t)(x[a][k].q * x[a][k].q);
+        most = p / AVATAR_SYM > most ? p / AVATAR_SYM : most;
+    }
+    memset(&b->lock, 0, sizeof b->lock);
+    b->lock.up = scale_of((uint32_t)most);
+    b->lock.start = start;
+    begin(b);
 }
 
 /* ---- 3. a symbol's tones ---- */
@@ -224,7 +251,7 @@ void avatar_layout(avatar_burst *b) {
     avatar_ci32 sum[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } }; /* one port; port 0, port 1 of two */
     for (int ports = 1; ports <= 2; ports++) {
         for (int a = 0; a < b->cfg.ants; a++) {
-            for (int r = 1; r < AVATAR_SEEN; r++) {
+            for (int r = b->cfg.first + 1; r < b->cfg.first + AVATAR_SEEN; r++) {
                 const uint16_t *at = phy->pilot_place[ports - 1][ports == 2 ? r / 2 % 3 : r % 3];
                 const int8_t *s = phy->pilot_sign[ports - 1][r];
                 for (int m = ports; m < AVATAR_PILOTS; m++) {
@@ -272,9 +299,9 @@ void avatar_follow(avatar_burst *b, int r) {
 
 /* The pilots of all symbols of the window on their places of the grid. A place is seen three times, or once and counts three times */
 static void grid(const avatar_burst *b, int port, int a, int r, c16 *g) {
-    const int per = b->ports, w = b->cfg.wide ? 9 : 3, all = AVATAR_SYMBOLS / per;
+    const int per = b->ports, w = b->cfg.wide ? 9 : 3, low = b->cfg.first / per, all = (b->cfg.end ? b->cfg.end : AVATAR_SYMBOLS) / per;
     int first = r / per - w / 2;
-    first = first < 0 ? 0 : first > all - w ? all - w : first;
+    first = first < low ? low : first > all - w ? all - w : first;
     /* 9 pairs are 3 times a pair's place for either symbol of it; 9 symbols are 3 times a symbol's */
     const int times = b->cfg.wide ? 1 : 3;
     memset(g, 0, AVATAR_GRID * sizeof *g);
@@ -416,6 +443,13 @@ void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr
     }
 }
 
+/* Zeros satisfy the checks of the plain code, so a block of them must not be asked */
+static int silent(const avatar_burst *b) {
+    int heard = 0;
+    for (int s = 0; s < AVATAR_BLOCK_SYMS; s++) for (int d = 0; d < AVATAR_DATA; d++) heard += b->soft[s][d].i || b->soft[s][d].q;
+    return heard < AVATAR_BLOCK_TONES / 2;
+}
+
 avatar_mod avatar_find_mod(const avatar_burst *b, int *failing) {
     int16_t llr[AR8030_LDPC_N];
     uint8_t bits[AR8030_LDPC_N];
@@ -441,12 +475,14 @@ void avatar_decode(avatar_burst *b, int block, avatar_mod m) {
     avatar_block *o = &b->block[block];
     int16_t llr[AR8030_LDPC_N];
     uint8_t bits[AR8030_LDPC_N];
+    int turned = 0;
     memset(o, 0, sizeof *o);
     o->found = m;
     o->words = avatar_mod_words(m);
+    if (silent(b)) return;
     for (int w = 0; w < o->words; w++) {
         avatar_word_soft(b, m, w, llr);
-        if (!avatar_ldpc_decode_word(llr, b->cfg.passes, bits, NULL)) o->good |= 1ull << w;
+        if (!avatar_ldpc_decode_word(llr, b->cfg.passes, bits, &turned)) o->good |= 1ull << w, o->turned += turned;
         for (int i = 0; i < AR8030_LDPC_K; i++) {
             o->data[w * AVATAR_WORD_BYTES + i / 8] |= (uint8_t)((bits[i] ^ avatar_scramble_bit(phy, w, i)) << (7 - i % 8));
         }
@@ -456,11 +492,16 @@ void avatar_decode(avatar_burst *b, int block, avatar_mod m) {
 int avatar_receive(avatar_burst *b, const avatar_config *cfg, const avatar_ci16 *const *x, int n, const avatar_found *f) {
     b->cfg = *cfg;
     if (avatar_lock_on(b, x, n, f)) return -1;
-    int good = 0, mod = cfg->mod;
-    for (int r = 0; r < AVATAR_SEEN; r++) avatar_row(b, x, n, r);
+    return avatar_receive_locked(b, x, n);
+}
+
+int avatar_receive_locked(avatar_burst *b, const avatar_ci16 *const *x, int n) {
+    const int seen = b->cfg.first + AVATAR_SEEN;
+    int good = 0, mod = b->cfg.mod;
+    for (int r = 0; r < seen; r++) avatar_row(b, x, n, r);
     avatar_layout(b);
-    for (int r = 0; r < AVATAR_SEEN; r++) avatar_pilots(b, r), avatar_follow(b, r);
-    for (int r = AVATAR_SEEN; r < AVATAR_SYMBOLS; r++) avatar_row(b, x, n, r), avatar_pilots(b, r), avatar_follow(b, r);
+    for (int r = 0; r < seen; r++) avatar_pilots(b, r), avatar_follow(b, r);
+    for (int r = seen; r < AVATAR_SYMBOLS; r++) avatar_row(b, x, n, r), avatar_pilots(b, r), avatar_follow(b, r);
     /* A symbol's channel needs no more than the 4 symbols (two ports: 9) after it: with a DSP these run behind the rows */
     for (int block = 0; block < AVATAR_BLOCKS; block++) {
         for (int k = 0; k < AVATAR_BLOCK_SYMS; k += b->ports) {
@@ -469,7 +510,8 @@ int avatar_receive(avatar_burst *b, const avatar_config *cfg, const avatar_ci16 
             avatar_weigh(b, r);
             avatar_equalise(b, r);
         }
-        if (mod < 0) mod = (int)avatar_find_mod(b, NULL);
+        /* it is the same in all blocks, but one may have been lost to a fade */
+        if (b->cfg.mod < 0 && (mod < 0 || !b->block[block - 1].good)) mod = (int)avatar_find_mod(b, NULL);
         avatar_decode(b, block, (avatar_mod)mod);
         for (int w = 0; w < b->block[block].words; w++) good += (int)(b->block[block].good >> w & 1u);
     }

@@ -36,17 +36,18 @@ typedef struct {
     int limit;    /* a soft value is at most so large, 0: no limit */
     int ports;    /* 1 or 2, 0: found out */
     int mod;      /* an avatar_mod, -1: found out */
+    int first, end; /* only symbols first..end - 1 are on air, whole blocks; end 0: all */
 } avatar_config;
 avatar_config avatar_config_usual(int ants);
 
 /* 1. Where the start signal is. `metric` is how alike it is to itself 1024 samples on, squared: 32768 is without noise. */
 typedef struct {
     int         at;      /* its first sample, within some 100 */
-    int         metric;
+    int         metric;  /* of all antennas, each by its own power, or of the best one alone */
     avatar_turn lag;     /* the turn from one repeat to the next */
     uint32_t    power;   /* of the strongest antenna, |x|^2 a sample */
 } avatar_found;
-/* Looks at starts from `from` to before `to`, 64 apart; reads up to to + 4096. Returns 1 for the best of the first group over the threshold. */
+/* Looks at starts from `from` to before `to`, 64 apart; reads up to to + 4096. Returns 1 for the best of the first group over the threshold, 1/32. */
 int avatar_find(const avatar_ci16 *const *x, int ants, int n, int from, int to, avatar_found *f);
 
 /* 2. What the symbols' windows need */
@@ -62,6 +63,7 @@ typedef struct {
     int      found;       /* an avatar_mod */
     uint64_t good;        /* bit w: all checks of code word w hold */
     int      words;
+    int      turned;      /* bits the decoder changed in the words that are right. 0 on a clean signal, or a rule of ours is wrong */
     uint8_t  data[AVATAR_BLOCK_BYTES_MAX]; /* 144 bytes a word, the scrambler taken off */
 } avatar_block;
 
@@ -89,8 +91,9 @@ typedef struct {
 
 /* The stages in their order. avatar_receive() is all of them. */
 int  avatar_lock_on(avatar_burst *b, const avatar_ci16 *const *x, int n, const avatar_found *f); /* 0, or -1: that was no start signal */
+void avatar_lock_at(avatar_burst *b, const avatar_ci16 *const *x, int n, int start); /* for a signal without one, that is known to begin at `start` */
 void avatar_row(avatar_burst *b, const avatar_ci16 *const *x, int n, int r);    /* 3. symbol r to b->row. Samples beyond n count as 0 */
-void avatar_layout(avatar_burst *b);                                            /*    after 6 rows: the ports */
+void avatar_layout(avatar_burst *b);                                            /*    after the first 6 rows: the ports */
 void avatar_pilots(avatar_burst *b, int r);                                     /* 4. b->pilot[..][r], */
 void avatar_follow(avatar_burst *b, int r);                                     /*    and what they say of carrier and clock */
 void avatar_channel(avatar_burst *b, int r);                                    /* 5. b->h for symbol r (two ports: r and r + 1, r even) */
@@ -103,6 +106,7 @@ void avatar_decode(avatar_burst *b, int block, avatar_mod m);    /* 8. b->soft t
 
 /* Returns -1 if there is no burst at f, else how many code words of the four blocks are right. */
 int avatar_receive(avatar_burst *b, const avatar_config *cfg, const avatar_ci16 *const *x, int n, const avatar_found *f);
+int avatar_receive_locked(avatar_burst *b, const avatar_ci16 *const *x, int n); /* the same behind stage 2: b->cfg and b->lock are set */
 
 #ifdef __cplusplus
 }

@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include "avatar_ldpc.h"
 #include "avatar_sim.h"
 
 #include <assert.h>
@@ -15,6 +16,7 @@ enum { LEN = 3000 + AVATAR_BURST + 1500 };
 static avatar_ci16 *g_x[AVATAR_ANTS];
 static cpx *g_out[2];
 static avatar_burst g_b;
+static int g_turned; /* bits corrected in the last burst */
 static sim_rng g_rng = { 7, 0, 0 };
 static const char *const k_mod[AVATAR_MODS] = { "BPSK x2", "BPSK", "QPSK", "16QAM", "64QAM" };
 
@@ -36,6 +38,8 @@ static int once(const char *what, avatar_mod mod, int ports, const sim_path *p, 
                 if (g_b.block[k].good >> w & 1u) assert(!memcmp(g_b.block[k].data + w * 144, s.data[k] + w * 144, 144));
             }
         }
+        g_turned = 0;
+        for (int k = 0; k < AVATAR_BLOCKS; k++) g_turned += g_b.block[k].turned;
         printf("%-34s %-7s %d port(s): %3d of %d words; start %+d, metric %5d, layout %d, carrier %+.0f Hz, clock %+.1f ppm, by pilots %.1f dB\n", what, k_mod[mod], ports, good, all,
                g_b.lock.start - p->at, f.metric, g_b.ports, g_b.step * (AVATAR_RATE_HZ / 4294967296.0), -g_b.rate / 16777216.0 / AVATAR_SYM * 1e6,
                10 * log10((double)g_b.signal / (double)(g_b.noise + 1)));
@@ -50,7 +54,28 @@ static void test_clean(void) {
     sim_path p;
     sim_path_plain(&p, 60);
     p.full = 32767;
-    for (int mod = 0; mod < AVATAR_MODS; mod++) for (int ports = 1; ports <= 2; ports++) assert(!once("clean", (avatar_mod)mod, ports, &p, &cfg));
+    for (int mod = 0; mod < AVATAR_MODS; mod++) for (int ports = 1; ports <= 2; ports++) {
+        assert(!once("clean", (avatar_mod)mod, ports, &p, &cfg));
+        /* 8: all checks hold before anything is corrected. With the odd block row put one off, the data still comes out right, but only after the decoder has
+         * changed 96 right parity bits of each word, for which it needs signal */
+        assert(g_turned == 0);
+        for (int w = 0; w < avatar_mod_words((avatar_mod)mod); w++) {
+            int16_t llr[AR8030_LDPC_N];
+            uint8_t bits[AR8030_LDPC_N], odd[AR8030_LDPC_CHECKS] = { 0 };
+            avatar_word_soft(&g_b, (avatar_mod)mod, w, llr);
+            for (int i = 0; i < AR8030_LDPC_N; i++) bits[i] = llr[i] < 0;
+            for (int row = 0; row < AR8030_LDPC_ROWS; row++) {
+                memset(odd, 0, sizeof odd);
+                memset(odd + row * AR8030_LDPC_Z, 1, AR8030_LDPC_Z);
+                assert(ar8030_ldpc_syndrome(bits, odd, NULL) == (row == AVATAR_LDPC_INVERTED_ROW ? 0 : 2 * AR8030_LDPC_Z));
+            }
+            memset(odd, 0, sizeof odd);
+            memset(odd + (AVATAR_LDPC_INVERTED_ROW - 1) * AR8030_LDPC_Z, 1, AR8030_LDPC_Z);
+            int turned = 0;
+            uint8_t out[AR8030_LDPC_N];
+            if (avatar_mod_bits((avatar_mod)mod) <= 2) assert(!ar8030_ldpc_decode_word(llr, odd, 25, out, &turned) && !memcmp(out, bits, AR8030_LDPC_K) && turned == AR8030_LDPC_Z);
+        }
+    }
 }
 
 /* A sender with the two-port layout that has one of the ports off (4.4) */
@@ -128,6 +153,15 @@ static void test_antennas(void) {
     assert(!once("one dead, one deaf", AVATAR_QAM64, 1, &p, &cfg));
 }
 
+/* A second antenna with 15 dB more noise must not hide the start signal from the first */
+static void test_one_noisy(void) {
+    avatar_config cfg = avatar_config_usual(2);
+    sim_path p;
+    sim_path_plain(&p, 4);
+    p.loud[1] = 30;
+    for (int k = 0; k < 4; k++) assert(!once("one antenna 15 dB worse", AVATAR_QPSK, 1, &p, &cfg));
+}
+
 /* Nothing found in noise, in a tone or in a burst's middle */
 static void test_nothing(void) {
     const avatar_ci16 *const x[AVATAR_ANTS] = { g_x[0], g_x[1], g_x[2], g_x[3] };
@@ -168,6 +202,15 @@ static void test_arithmetic(void) {
     assert(avatar_angle(0, 0) == 0 && abs((int32_t)(avatar_angle(-5, 0) - 0x80000000u)) < 1024 && avatar_log2(1) == 0 && avatar_log2(0) == -1);
 }
 
+/* A silent block is no data, though zeros satisfy the checks of the plain code */
+static void test_silence(void) {
+    static avatar_ci16 none[LEN];
+    const avatar_ci16 *const x[1] = { none };
+    g_b.cfg = avatar_config_usual(1);
+    avatar_lock_at(&g_b, x, LEN, 3000);
+    assert(avatar_receive_locked(&g_b, x, LEN) == 0);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (int a = 0; a < AVATAR_ANTS; a++) g_x[a] = calloc(LEN, sizeof **g_x);
@@ -177,6 +220,8 @@ int main(void) {
     test_port_off();
     test_troubles();
     test_antennas();
+    test_one_noisy();
+    test_silence();
     test_nothing();
     printf("avatar_rx_test: ok\n");
     return 0;
