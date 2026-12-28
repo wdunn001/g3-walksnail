@@ -38,6 +38,8 @@ carrier-20k          | cfo=20000 mod=16qam                               | ident
 carrier--60k         | cfo=-60000                                        | identical first<0.1
 clocks-40ppm         | ppm=40 pace=40 mod=64qam snr=28                   | identical first<0.1
 clocks--40ppm        | ppm=-40 pace=-40 mod=16qam                        | identical first<0.1
+clocks-20ppm-64-two  | ppm=20 pace=20 mod=64qam ports=2 both=1 format=one8 snr=28 | identical first<0.1
+clocks-20ppm-64-one  | ppm=20 pace=20 mod=64qam format=one8 snr=28       | identical first<0.1
 pace-100ppm          | pace=100                                          | identical first<0.1
 jitter               | jitter_us=5                                       | identical first<0.1
 phase-noise          | phase_noise=0.05 mod=16qam                        | identical first<0.1

@@ -59,6 +59,7 @@ asan avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
 asan avatar_stream_fuzz 300
 $CC -O2 $AVATAR service/avatar_dsp.c service/avatar_front.c service/avatar_stream.c service/avatar_receiver.c $SIM test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
+run avatar_dsp_path_test -O2 $AVATAR service/avatar_dsp.c service/avatar_front.c service/avatar_stream.c service/avatar_receiver.c service/ar8030_ldpc.c
 # DSP toolchain: assembler and simulator
 bash test/lane-dsptests.sh
 # The AP firmware on a model of the radio, and all that comes behind it
@@ -74,5 +75,6 @@ timeout 900 python3 test/walkiq_test.py /tmp/walk_record_test /tmp/avatar_iq_fil
 sh test/sitl/build.sh /tmp/sitl
 python3 test/sitl/vtx_test.py /tmp/sitl/sitl_wave
 python3 test/sitl/run.py /tmp/sitl test/data/testsrc-720p.h265 --noffmpeg --file=test/sitl/short.txt
+python3 test/sitl/run.py /tmp/sitl test/data/testsrc-720p.h265 --noffmpeg --file=test/sitl/short-dsp.txt
 python3 test/sitl/run.py /tmp/sitl test/data/testsrc-720p.h265 --noffmpeg --file=test/sitl/short.txt --only=short-qpsk --decoder=pipe:/tmp/sitl/sitl_child
 echo ALL HOST TESTS OK

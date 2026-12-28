@@ -11,6 +11,8 @@
  */
 #include "../walk_radio_sim.h"
 
+#include "../avatar_dsp_model.h"
+
 #include <math.h>
 #include <unistd.h>
 
@@ -44,6 +46,8 @@ static FILE *g_f_rx, *g_f_ivf, *g_f_sent, *g_f_osd, *g_f_events;
 /* what came of it */
 static struct {
     uint32_t on_air, video_bursts, empties, repeats;         /* sent */
+    uint32_t dsp_windows, dsp_words, dsp_right, dsp_flags;
+    int dsp_behind;          /* samples */
     uint32_t windows, found, false_starts, plans, searches, locks, restarts, host_dropped, lost, broken, cut, skipped, usb_lost;
     uint32_t bursts, words, words_good, words_false, words_other, blocks, blocks_bad;       /* decoded */
     uint32_t pictures, whole, bad_nals, late_nals, mixed, missing_nals, cut_nals, foreign_nals, torn, hurt_keys, refused;
@@ -213,6 +217,7 @@ static void link_begin(void) {
     walk_pipeline_init(&g_pipe, (fpvos_osd_link *)&R, 0u, now_us);
     const walk_sink sink = walk_pipeline_sink(&g_pipe);
     assert(walk_link_open(&g_link, (uint32_t)g_cfg.format, (uint32_t)g_cfg.pick, g_ops, &sink) == 0);
+    g_link.use_dsp = g_cfg.dsp > 0;
     memset(&g_parser, 0, sizeof g_parser);
     g_waits = 0, g_busy = 0, g_was_locked = 0;
 }
@@ -220,6 +225,8 @@ static void link_end(void) {
     g_done_s = now_s();
     R.lost += g_parser.lost, R.broken += g_parser.broken, R.cut += g_parser.cut, R.windows += g_parser.windows, R.searches += g_link.track.searches - 1;
     g_closing = 1;
+    R.dsp_windows += g_link.dsp_windows, R.dsp_words += g_link.dsp_words, R.dsp_right += g_link.dsp_right, R.dsp_flags |= g_link.dsp_flags;
+    if (g_link.dsp_behind > R.dsp_behind) R.dsp_behind = g_link.dsp_behind;
     walk_link_close(&g_link);
     R.refused += g_pipe.dropped;
     walk_pipeline_close(&g_pipe);
@@ -353,10 +360,52 @@ static void l1c(void) {
     sitl_l1c_run();
 }
 
+/* ---- the DSP's real program, in a simulator in another process (sitl_dsp.py). Per job there go the words that the M7 wrote since the last one, and what the job
+ * fetches from the ring; there come back what the M7 or the DMA would find ---- */
+
+enum { M7_FROM = 0x100, M7_TO = 0x6c0 }; /* the M7 writes nowhere else */
+static FILE *g_to_chip, *g_from_chip;
+static void chip_open(const char *command) {
+    int in[2], out[2];
+    assert(!pipe(in) && !pipe(out));
+    if (fork() == 0) {
+        dup2(in[0], 0), dup2(out[1], 1);
+        close(in[0]), close(in[1]), close(out[0]), close(out[1]);
+        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+        _exit(127);
+    }
+    close(in[0]), close(out[1]);
+    g_to_chip = fdopen(in[1], "wb"), g_from_chip = fdopen(out[0], "rb");
+}
+static void told(void *to, size_t n) {
+    if (fread(to, 1, n, g_from_chip) != n) fprintf(stderr, "sitl_walk: the DSP's simulator has ended\n"), exit(3);
+}
+static double chip_job(uint32_t op) {
+    static uint32_t known[(M7_TO - M7_FROM) / 4], new[(M7_TO - M7_FROM) / 4][2];
+    static int any;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < (M7_TO - M7_FROM) / 4; i++) {
+        const uint32_t at = M7_FROM + 4 * i, v = dm(at);
+        if (at == AD_MB_OP || at == AD_MB_JOBS || at == AD_MB_MAGIC || (any && known[i] == v)) continue;
+        known[i] = v, new[n][0] = at, new[n++][1] = v;
+    }
+    any = 1;
+    const int fetches = op == AD_OP_ROW || op == AD_OP_START || op == AD_OP_RESPOND;
+    const uint32_t head[4] = { op, n, fetches ? dm(AD_FETCH + 4u) : 0u, fetches ? dm(AD_FETCH + 12u) : 0u };
+    fwrite(head, sizeof head, 1, g_to_chip), fwrite(new, 8, n, g_to_chip);
+    for (uint32_t k = 0; k < 2; k++) if (head[2 + k]) fwrite((const void *)(uintptr_t)dm(AD_FETCH + 8u * k), 1, head[2 + k], g_to_chip);
+    fflush(g_to_chip);
+    double samples;
+    told(&samples, 8), told(g_dsp.out, sizeof g_dsp.out), told(&g_dsp.fails, 4), told(&g_dsp.tries, 4);
+    if (op == AD_OP_PAIR) told(g_dsp.result, sizeof g_dsp.result);
+    if (op == AD_OP_RESPOND) told(g_dsp.cir, sizeof g_dsp.cir);
+    return samples;
+}
+
 int main(int argc, char **argv) {
     /* The radio's memory is mapped at its own addresses, from 0x40000000 on, and now and then the kernel puts the heap there: begin again with another one */
     if ((uintptr_t)sbrk(0) > 0x3e000000u) execv("/proc/self/exe", argv);
-    const char *decoder = "c", *dir = NULL, *beacons = "docs/avatar/vectors/beacons.cs8";
+    const char *decoder = "c", *dir = NULL, *chip = NULL, *beacons = "docs/avatar/vectors/beacons.cs8";
     sitl_cfg_usual(&g_cfg);
     if (argc < 2 || sitl_video_load(&g_video, argv[1]) != 0) return fprintf(stderr, "usage: sitl_walk VIDEO.h265 [--decoder=...] [--out=DIR] [[SECONDS:]NAME=VALUE ...]\n"), 2;
     for (int i = 2; i < argc; i++) {
@@ -364,6 +413,7 @@ int main(int argc, char **argv) {
         sitl_cfg trial = g_cfg;
         if (!strncmp(argv[i], "--decoder=", 10)) decoder = argv[i] + 10;
         else if (!strncmp(argv[i], "--out=", 6)) dir = argv[i] + 6;
+        else if (!strncmp(argv[i], "--dsp=", 6)) chip = argv[i] + 6;
         else if (!strncmp(argv[i], "--beacons=", 10)) beacons = argv[i] + 10;
         else if (sitl_cfg_set(&trial, argv[i], &at) != 0) return fprintf(stderr, "sitl_walk: what is %s?\n", argv[i]), 2;
         else if (at < 0) g_cfg = trial;
@@ -390,9 +440,14 @@ int main(int argc, char **argv) {
     sitl_vtx_init(&g_other, &g_video, seed + 2);
     g_air = sitl_air_new(g_from, seed + 3, beacons);
     /* memory that the L1C's program touches beside what the AP's does */
-    sim_map(0x40000000u, 0x100000u), sim_map(0x48050000u, 0x20000u), sim_map(0xe000e000u, 0x1000u);
+    sim_map(0x40000000u, 0x4000u), sim_map(0x40005000u, 0xfb000u), sim_map(0x48050000u, 0x20000u), sim_map(0xe000e000u, 0x1000u);
     g_sim_l1c = l1c;
     sim_init(g_from, (uint32_t)(sim_uniform(&dice) * 89600), air, host);
+    if (g_cfg.dsp > 0) {
+        model_init(), model_stage(0);
+        g_dsp.slow = g_cfg.dsp_slow;
+        if (chip) chip_open(chip), g_dsp.job = chip_job;
+    }
     g_sim.usb_bytes = (uint32_t)(256 * g_cfg.usb / 22.4);
     S2_REG32(0x52000028u) = 0;
     sitl_l1c_boot();
@@ -419,6 +474,8 @@ int main(int argc, char **argv) {
            R.bad_nals, R.late_nals, R.missing_nals, R.cut_nals, R.foreign_nals, R.torn, R.refused, (unsigned long long)R.bytes);
     printf("\"camera\": %.3f, \"first_picture\": %.3f, \"gap\": %.3f, \"gap_at\": %.3f, \"last_picture\": %.3f, \"latency_ms\": %.2f, \"latency_most_ms\": %.2f, ", g_vtx.camera, R.first_picture, R.gap, R.gap_at, R.whole ? R.last_whole : -1,
            R.whole ? R.latency_sum / R.whole * 1e3 : -1, R.latency_max * 1e3);
+    printf("\"dsp_windows\": %u, \"dsp_words\": %u, \"dsp_right\": %u, \"dsp_flags\": %u, \"dsp_boots\": %u, \"dsp_behind_ms\": %.2f, ", R.dsp_windows, R.dsp_words, R.dsp_right, R.dsp_flags, g_dsp.boots,
+           R.dsp_behind / 22400.0);
     printf("\"osd_sent\": %u, \"osd\": %u, \"osd_false\": %u}\n", g_vtx.screens, R.osd, R.osd_false);
     return state == RUNNING ? 0 : 1;
 }

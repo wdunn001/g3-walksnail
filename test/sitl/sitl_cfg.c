@@ -16,7 +16,7 @@ static const struct { const char *name; size_t at; double usual; } k_opt[] = {
     O(vtx_khz, 5805000), O(osd, 10),
     O(snr, 25), O(floor, 30), O(cfo, 1500), O(ppm, 3), O(pace, 5), O(echo, 0), O(echo_at, 40), O(fade_hz, 0), O(rice, -100), O(doppler, 0), O(dc, 0), O(phase_noise, 0),
     O(ant0, 0), O(ant1, 0), O(ant2, 0), O(ant3, 0), O(clip, 127), O(beacon, -200), O(cw, -200), O(cw_khz, 3000), O(wifi, -200), O(wifi_duty, 0.1), O(other, -200), O(other_ppm, 40),
-    O(rx_khz, 5805000), O(gain, 1000), O(format, WALK_F_PAIR8), O(pick, 0), O(usb, 350), O(host_ms, 0), O(keep, 3), O(usb_lose, 0),
+    O(rx_khz, 5805000), O(gain, 1000), O(format, WALK_F_PAIR8), O(pick, 0), O(usb, 350), O(host_ms, 0), O(keep, 3), O(dsp, 0), O(dsp_slow, 1), O(usb_lose, 0),
     O(bursts, 420), O(seed, 1),
 #undef O
 };

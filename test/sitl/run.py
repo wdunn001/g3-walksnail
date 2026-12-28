@@ -121,8 +121,8 @@ def main():
             if o.get('table'):
                 print('| %s | %s | %d of %d | %.2f %% | %d of %d | %s | %.2f | %.1f | %d, %d | %s |' % ((name, '`' + ' '.join(opt) + '`' if opt else '') + f + ('; '.join(bad),)), flush=True)
             else:
-                print('%-22s %d %s bursts %d/%d words lost %.2f%% whole %d/%d first %s gap %.2f delay %.1f ms decoded %d, %d complaints, locks %d searches %d false starts %d%s' % (
-                    (name, seed, 'FAIL' if bad else 'ok  ') + f + (r['locks'], r['searches'], r['false_starts'], '\n      ' + '; '.join(bad) if bad else '')), flush=True)
+                print('%-22s %d %s bursts %d/%d words lost %.2f%% whole %d/%d first %s gap %.2f delay %.1f ms decoded %d, %d complaints, locks %d searches %d false starts %d%s%s' % (
+                    (name, seed, 'FAIL' if bad else 'ok  ') + f + (r['locks'], r['searches'], r['false_starts'], ', DSP %d windows, %d of %d words, flags %x' % (r['dsp_windows'], r['dsp_right'], r['dsp_words'], r['dsp_flags']) if r['dsp_boots'] else '', '\n      ' + '; '.join(bad) if bad else '')), flush=True)
     print('%d runs, %d failed' % (len(todo), failed))
     sys.exit(1 if failed else 0)
 

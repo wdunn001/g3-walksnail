@@ -59,6 +59,8 @@ typedef struct {
     double usb;             /* MB/s */
     double host_ms;         /* a window keeps the decoder busy for so long */
     double keep;            /* windows that may wait for it */
+    double dsp;             /* 1: the radio's DSP decodes, once the C receiver has told how the signal is made. Only in one run from the beginning */
+    double dsp_slow;        /* times slower than docs/avatar/DSP.md has it */
     double usb_lose;        /* transfers that do not arrive */
     /* the run */
     double bursts;          /* until so many were due */
