@@ -12,6 +12,7 @@
 #include "../walk_radio_sim.h"
 
 #include <math.h>
+#include <unistd.h>
 
 #include "sitl.h"
 
@@ -26,7 +27,7 @@
 enum { BEFORE_CALL = 28852 + 512, KEPT = 16, QUEUE = 16 };
 
 static sitl_cfg g_cfg;
-static struct { double at; const char *text; int done; } g_event[64];
+static struct { double at; const char *text; int done; } g_event[256];
 static int g_events;
 static sitl_video g_video;
 static sitl_vtx g_vtx, g_other;
@@ -35,6 +36,8 @@ static uint64_t g_from;                      /* the sample of time 0 */
 static double g_next, g_next_other, g_first; /* bursts' first samples */
 static double g_khz;                         /* what the radio is tuned to */
 static sitl_burst g_sent[KEPT];              /* the last ones, by number */
+static sitl_burst g_strange[KEPT];           /* and the other transmitter's */
+static int g_stranges;
 static double g_sent_at[KEPT];
 static FILE *g_f_rx, *g_f_ivf, *g_f_sent, *g_f_osd, *g_f_events;
 
@@ -42,8 +45,8 @@ static FILE *g_f_rx, *g_f_ivf, *g_f_sent, *g_f_osd, *g_f_events;
 static struct {
     uint32_t on_air, video_bursts, empties, repeats;         /* sent */
     uint32_t windows, found, false_starts, plans, searches, locks, restarts, host_dropped, lost, broken, cut, skipped, usb_lost;
-    uint32_t bursts, words, words_good, words_false, blocks, blocks_bad;       /* decoded */
-    uint32_t pictures, whole, bad_nals, late_nals, mixed, missing_nals, hurt_keys, refused;
+    uint32_t bursts, words, words_good, words_false, words_other, blocks, blocks_bad;       /* decoded */
+    uint32_t pictures, whole, bad_nals, late_nals, mixed, missing_nals, cut_nals, hurt_keys, refused;
     uint32_t osd, osd_false;
     double first_lock, first_picture, last_whole, gap, gap_at, latency_sum, latency_max;
     double lock_lost;
@@ -60,6 +63,7 @@ static void event(const char *what) {
 
 /* ---- the video plane ---- */
 
+static int g_closing; /* the receiver is told that no more comes: then it cannot know that its last NAL unit is not all there */
 static int64_t g_last = -1; /* the last NAL unit that came out, by its number since the beginning */
 
 static void ivf_head(FILE *f) {
@@ -100,6 +104,7 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
             int64_t old = g_last;
             while (old >= 0 && old > g_last - g_video.nals && g_video.nal[old % g_video.nals].hash != n[i].hash) old--;
             if (old >= 0 && old > g_last - g_video.nals) R.late_nals++;
+            else if (g_closing && i == k - 1) R.cut_nals++;
             else {
                 R.bad_nals++;
                 char t[100];
@@ -158,7 +163,8 @@ static void judge(const uint8_t *data, int words, uint64_t good) {
         if (!(good >> w & 1)) continue;
         int same = 0;
         for (int k = 0; k < KEPT && !same; k++) for (int b = 0; b < AVATAR_BLOCKS && !same; b++) same = g_sent[k].words == words && !memcmp(g_sent[k].b.data[b] + 144 * w, data + 144 * w, 144);
-        R.words_good++, R.words_false += !same;
+        for (int k = 0; k < KEPT && !same; k++) for (int b = 0; b < AVATAR_BLOCKS && !same; b++) if (g_strange[k].words == words && !memcmp(g_strange[k].b.data[b] + 144 * w, data + 144 * w, 144)) same = 2;
+        R.words_good++, R.words_false += !same, R.words_other += same == 2;
     }
 }
 
@@ -211,9 +217,11 @@ static void link_begin(void) {
 static void link_end(void) {
     g_done_s = now_s();
     R.lost += g_parser.lost, R.broken += g_parser.broken, R.cut += g_parser.cut, R.windows += g_parser.windows, R.searches += g_link.track.searches - 1;
+    g_closing = 1;
     walk_link_close(&g_link);
     R.refused += g_pipe.dropped;
     walk_pipeline_close(&g_pipe);
+    g_closing = 0;
 }
 
 static void decode(const walk_window *w) {
@@ -288,6 +296,7 @@ static void burst(sitl_vtx *x, const sitl_cfg *c, double at, int own) {
         memset(&b, 0, sizeof b);
         b.b.mod = AVATAR_QPSK, b.b.ports = 1;
         for (int k = 0; k < AVATAR_BLOCKS; k++) { uint8_t junk[2240]; for (int i = 0; i < 2240; i++) junk[i] = sim_byte(&x->rng); sitl_block(b.b.data[k], 16, x->seq++, NULL, 0, junk, 2240); }
+        b.words = 16, g_strange[g_stranges++ % KEPT] = b;
     }
     sim_send(&b.b, &x->rng, out);
     if (own && c->jitter_us > 0) at += c->jitter_us * 1e-6 * SITL_HZ * sim_gauss(&x->rng);
@@ -343,6 +352,8 @@ static void l1c(void) {
 }
 
 int main(int argc, char **argv) {
+    /* The radio's memory is mapped at its own addresses, from 0x40000000 on, and now and then the kernel puts the heap there: begin again with another one */
+    if ((uintptr_t)sbrk(0) > 0x3e000000u) execv("/proc/self/exe", argv);
     const char *decoder = "c", *dir = NULL, *beacons = "docs/avatar/vectors/beacons.cs8";
     sitl_cfg_usual(&g_cfg);
     if (argc < 2 || sitl_video_load(&g_video, argv[1]) != 0) return fprintf(stderr, "usage: sitl_walk VIDEO.h265 [--decoder=...] [--out=DIR] [[SECONDS:]NAME=VALUE ...]\n"), 2;
@@ -354,7 +365,7 @@ int main(int argc, char **argv) {
         else if (!strncmp(argv[i], "--beacons=", 10)) beacons = argv[i] + 10;
         else if (sitl_cfg_set(&trial, argv[i], &at) != 0) return fprintf(stderr, "sitl_walk: what is %s?\n", argv[i]), 2;
         else if (at < 0) g_cfg = trial;
-        else if (g_events < 64) g_event[g_events].at = at, g_event[g_events++].text = strchr(argv[i], ':') + 1;
+        else if (g_events < 256) g_event[g_events].at = at, g_event[g_events++].text = strchr(argv[i], ':') + 1;
     }
     g_ops = sitl_stage(decoder);
     if (!g_ops) return fprintf(stderr, "sitl_walk: no decoder %s\n", decoder), 2;
@@ -401,10 +412,10 @@ int main(int argc, char **argv) {
     printf("\"windows\": %u, \"found\": %u, \"false_starts\": %u, \"plans\": %u, \"searches\": %u, \"locks\": %u, \"restarts\": %u, \"first_lock\": %.3f, ", R.windows, R.found, R.false_starts, R.plans, R.searches,
            R.locks, R.restarts, R.first_lock);
     printf("\"lost\": %u, \"broken\": %u, \"cut\": %u, \"skipped\": %u, \"usb_lost\": %u, \"host_dropped\": %u, ", R.lost, R.broken, R.cut, R.skipped, R.usb_lost, R.host_dropped);
-    printf("\"bursts\": %u, \"blocks_bad\": %u, \"words\": %u, \"words_good\": %u, \"words_false\": %u, ", R.bursts, R.blocks_bad, R.words, R.words_good, R.words_false);
-    printf("\"made\": %lld, \"pictures\": %u, \"whole\": %u, \"mixed\": %u, \"bad_nals\": %u, \"late_nals\": %u, \"missing_nals\": %u, \"refused\": %u, \"bytes\": %llu, ", (long long)made, R.pictures, R.whole, R.mixed,
-           R.bad_nals, R.late_nals, R.missing_nals, R.refused, (unsigned long long)R.bytes);
-    printf("\"camera\": %.3f, \"first_picture\": %.3f, \"gap\": %.3f, \"gap_at\": %.3f, \"latency_ms\": %.2f, \"latency_most_ms\": %.2f, ", g_vtx.camera, R.first_picture, R.gap, R.gap_at,
+    printf("\"bursts\": %u, \"blocks_bad\": %u, \"words\": %u, \"words_good\": %u, \"words_false\": %u, \"words_other\": %u, ", R.bursts, R.blocks_bad, R.words, R.words_good, R.words_false, R.words_other);
+    printf("\"made\": %lld, \"pictures\": %u, \"whole\": %u, \"mixed\": %u, \"bad_nals\": %u, \"late_nals\": %u, \"missing_nals\": %u, \"cut_nals\": %u, \"refused\": %u, \"bytes\": %llu, ", (long long)made, R.pictures, R.whole, R.mixed,
+           R.bad_nals, R.late_nals, R.missing_nals, R.cut_nals, R.refused, (unsigned long long)R.bytes);
+    printf("\"camera\": %.3f, \"first_picture\": %.3f, \"gap\": %.3f, \"gap_at\": %.3f, \"last_picture\": %.3f, \"latency_ms\": %.2f, \"latency_most_ms\": %.2f, ", g_vtx.camera, R.first_picture, R.gap, R.gap_at, R.whole ? R.last_whole : -1,
            R.whole ? R.latency_sum / R.whole * 1e3 : -1, R.latency_max * 1e3);
     printf("\"osd_sent\": %u, \"osd\": %u, \"osd_false\": %u}\n", g_vtx.screens, R.osd, R.osd_false);
     return state == RUNNING ? 0 : 1;

@@ -23,7 +23,8 @@ int main(void) {
             if (fread(x[a], sizeof *x[a], (size_t)n, stdin) != (size_t)n) return 1;
         }
         const avatar_ci16 *const from[AVATAR_ANTS] = { x[0], x[1], x[2], x[3] };
-        const avatar_config cfg = avatar_config_usual(ants);
+        avatar_config cfg = avatar_config_usual(ants);
+        cfg.whole = 3; /* as service/avatar_receiver.c */
         uint32_t found = 0;
         for (int at = 0; found < 2;) {
             avatar_found f;

@@ -1,0 +1,57 @@
+# Where it stops: one thing made worse in steps, 2.1 s each. Nothing is demanded beside what always must hold (run.py).
+one-antenna-qpsk-1   | bursts=300 format=one16 snr=1                           |
+one-antenna-qpsk-2   | bursts=300 format=one16 snr=2                           |
+one-antenna-qpsk-2.5 | bursts=300 format=one16 snr=2.5                         |
+one-antenna-qpsk-3   | bursts=300 format=one16 snr=3                           |
+one-antenna-qpsk-4   | bursts=300 format=one16 snr=4                           |
+
+one-antenna-16qam-6.5 | bursts=300 format=one16 mod=16qam snr=6.5               |
+one-antenna-16qam-7.5 | bursts=300 format=one16 mod=16qam snr=7.5               |
+one-antenna-16qam-8  | bursts=300 format=one16 mod=16qam snr=8                 |
+one-antenna-16qam-9  | bursts=300 format=one16 mod=16qam snr=9                 |
+
+one-antenna-64qam-11 | bursts=300 format=one16 mod=64qam snr=11                |
+one-antenna-64qam-12 | bursts=300 format=one16 mod=64qam snr=12                |
+one-antenna-64qam-13 | bursts=300 format=one16 mod=64qam snr=13                |
+one-antenna-64qam-14 | bursts=300 format=one16 mod=64qam snr=14                |
+
+carrier-28000        | bursts=300 cfo=28000                                    |
+carrier-32000        | bursts=300 cfo=32000                                    |
+carrier-34000        | bursts=300 cfo=34000                                    |
+carrier-45000        | bursts=300 cfo=45000                                    |
+carrier--32000       | bursts=300 cfo=-32000                                   |
+carrier--34000       | bursts=300 cfo=-34000                                   |
+
+tone-beside--25      | bursts=300 cw=-25 cw_khz=3100 snr=20                    |
+tone-beside--20      | bursts=300 cw=-20 cw_khz=3100 snr=20                    |
+tone-beside--17      | bursts=300 cw=-17 cw_khz=3100 snr=20                    |
+tone-beside--14      | bursts=300 cw=-14 cw_khz=3100 snr=20                    |
+tone-beside--10      | bursts=300 cw=-10 cw_khz=3100 snr=20                    |
+
+tone-near-centre--20 | bursts=300 cw=-20 cw_khz=30 snr=20                      |
+tone-near-centre--14 | bursts=300 cw=-14 cw_khz=30 snr=20                      |
+tone-near-centre--10 | bursts=300 cw=-10 cw_khz=30 snr=20                      |
+
+other-vtx--12        | bursts=300 other=-12 snr=25                             |
+other-vtx--8         | bursts=300 other=-8 snr=25                              |
+other-vtx--4         | bursts=300 other=-4 snr=25                              |
+
+beacon-20            | bursts=300 beacon=20 snr=20                             |
+beacon-30            | bursts=300 beacon=30 snr=20                             |
+beacon-40            | bursts=300 beacon=40 snr=20                             |
+beacon-50            | bursts=300 beacon=50 snr=20                             |
+
+usb-pair8-60         | bursts=300 usb=60                                       |
+usb-pair8-70         | bursts=300 usb=70                                       |
+usb-pair8-80         | bursts=300 usb=80                                       |
+usb-pair8-100        | bursts=300 usb=100                                      |
+
+usb-quad8-120        | bursts=300 usb=120 format=quad8                         |
+usb-quad8-140        | bursts=300 usb=140 format=quad8                         |
+usb-quad8-160        | bursts=300 usb=160 format=quad8                         |
+usb-quad8-180        | bursts=300 usb=180 format=quad8                         |
+
+host-ms-5            | bursts=300 host_ms=5                                    |
+host-ms-6.5          | bursts=300 host_ms=6.5                                  |
+host-ms-7            | bursts=300 host_ms=7                                    |
+host-ms-8            | bursts=300 host_ms=8                                    |

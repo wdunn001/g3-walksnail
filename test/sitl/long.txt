@@ -1,0 +1,7 @@
+# Long runs, as scenarios.txt. A minute on air is 8376 bursts.
+long-16qam           | bursts=8400 mod=16qam                             | identical first<0.1
+long-64qam-quad      | bursts=5000 mod=64qam format=quad8 snr=30 pace=-20 ppm=-20 | identical first<0.1
+long-3db             | bursts=5000 snr=3                                 | share>0.95
+long-fading          | bursts=5000 fade_hz=8 rice=3 snr=18 mod=16qam     | share>0.5
+long-losing          | bursts=8400 lose=0.005 deaf=0.05 mod=16qam        | share>0.6
+long-rates           | bursts=8400 snr=28 5:mod=16qam 10:mod=64qam 15:mod=qpsk 20:mod=bpsk 21:mod=64qam 25:mod=16qam 30:mod=64qam 35:mod=qpsk 40:mod=64qam 45:mod=16qam 50:mod=qpsk 55:mod=64qam | identical first<0.1
