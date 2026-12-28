@@ -14,6 +14,9 @@
 #include <string.h>
 #include <time.h>
 
+#include "avatar_dsp.h"
+#include "avatar_rx.h"
+
 #define FLUSH_BYTES (8u << 20) /* the kernel is to begin writing early, not all at once when its memory is full */
 #define DEAF_MS     3000
 
@@ -66,7 +69,7 @@ int walk_record(const walk_port *port, const walk_record_how *how, FILE *to, FIL
         walk_window *w = walk_feed_next(feed, 50);
         if (w) {
             heard = mono_ms();
-            const size_t n = (size_t)w->tail.w[WALK_T_SENT] * WALK_CHUNK * walk_sample_bytes(w->head.w[WALK_H_FORMAT] & 0xffu);
+            const size_t n = w->bytes; /* with the DSP's blocks, if it had some */
             const int more = !how->windows || r->windows < how->windows;
             if (more) {
                 r->failed = put(to, &w->head, sizeof w->head);
@@ -122,7 +125,8 @@ int walk_file_next(FILE *f, walk_window *w) {
     if (got != sizeof w->head || !walk_rec_ok(&w->head, WALK_HEAD_MAGIC) || (w->head.w[WALK_H_FORMAT] & 0xffu) >= WALK_F_COUNT) return -1;
     if (fread(&w->tail, sizeof w->tail, 1, f) != 1 || !walk_rec_ok(&w->tail, WALK_TAIL_MAGIC)) return -1;
     if (w->tail.w[WALK_T_SENT] > WALK_CHUNKS_MAX || w->tail.w[WALK_T_GOOD] > w->tail.w[WALK_T_SENT]) return -1;
-    w->bytes = (size_t)w->tail.w[WALK_T_SENT] * WALK_CHUNK * walk_sample_bytes(w->head.w[WALK_H_FORMAT] & 0xffu);
+    w->blocks = w->tail.w[WALK_T_DSP] & 0xffffu;
+    w->bytes = (size_t)w->tail.w[WALK_T_SENT] * WALK_CHUNK * walk_sample_bytes(w->head.w[WALK_H_FORMAT] & 0xffu) + w->blocks;
     w->chunks = w->tail.w[WALK_T_GOOD];
     if (w->bytes > w->room) return -1;
     return fread(w->data, 1, w->bytes, f) == w->bytes ? 1 : -1;
@@ -146,7 +150,7 @@ int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r) {
     walk_rec head;
     walk_link link;
     walk_window w = { .room = WALK_WINDOW_BYTES, .data = malloc(WALK_WINDOW_BYTES) };
-    if (!w.data || walk_file_head(f, &head) != 0 || (head.w[4] & 0xffu) >= WALK_F_COUNT || walk_link_open(&link, head.w[4] & 0xffu, head.w[4] >> 8, walk_receiver_radio(), &sink) != 0) {
+    if (!w.data || walk_file_head(f, &head) != 0 || (head.w[4] & 0xffu) >= WALK_F_COUNT || walk_link_open(&link, head.w[4] & 0xffu, head.w[4] >> 8 & 0xffu, walk_receiver_radio(), &sink) != 0) {
         free(w.data);
         return -1;
     }
@@ -165,8 +169,70 @@ int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r) {
         r->windows++;
     }
     r->bursts = link.bursts;
+    r->how = link.ops->dsp_how ? link.ops->dsp_how(link.rx) : 0u;
     r->mean_us = r->windows ? all / r->windows : 0;
     walk_link_close(&link);
     free(w.data);
+    return k;
+}
+
+int walk_compare_file(FILE *f, FILE *say, walk_compare_result *r) {
+    memset(r, 0, sizeof *r);
+    walk_rec head, b;
+    walk_window w = { .room = WALK_WINDOW_BYTES, .data = malloc(WALK_WINDOW_BYTES) };
+    avatar_ci16 *x = malloc(WALK_WINDOW_SAMPLES * sizeof *x);
+    avatar_burst *c = malloc(sizeof *c);
+    uint8_t *data = malloc(AVATAR_BLOCK_BYTES_MAX);
+    int k = !w.data || !x || !c || !data || walk_file_head(f, &head) != 0 ? -1 : 0;
+    if (!k) r->behind = INT32_MIN;
+    while (!k && (k = walk_file_next(f, &w)) == 1) {
+        const uint32_t word = w.head.w[WALK_H_FORMAT], format = word & 0xffu, dsp = word >> 16 & 0xffu, ants = walk_format_ants(format);
+        uint32_t slot = 0;
+        k = 0;
+        r->windows++;
+        if (!dsp || !w.chunks) continue;
+        while (slot < ants && walk_format_ant(format, word >> 8 & 0xffu, slot) != walk_dsp_antenna(dsp)) slot++;
+        if (slot == ants) continue; /* its samples were not recorded */
+        const int n = (int)(w.chunks * WALK_CHUNK);
+        const avatar_ci16 *const ant[1] = { x };
+        avatar_found at;
+        avatar_config cfg = avatar_config_usual(1);
+        cfg.again = 0, cfg.limit = 127, cfg.ports = dsp & WALK_DSP_TWO ? 2 : 1, cfg.mod = AVATAR_QPSK + (int)(dsp & WALK_DSP_MOD) - 1;
+        walk_unpack(&w, slot, x);
+        const int found = avatar_find(ant, 1, n, WALK_BEFORE_START - 1024, WALK_BEFORE_START + 1024, &at) && avatar_receive(c, &cfg, ant, n, &at) >= 0;
+        size_t place = 0;
+        uint32_t blocks = 0, both = 0, dsp_only = 0, c_only = 0, no_turn = 0, different = 0, passes = 0, lock = 0;
+        for (const uint8_t *p; (p = walk_block_next(&w, &place, &b)) != NULL; blocks++) {
+            const int pairs = (int)(walk_dsp_bytes(dsp) / AVATAR_DSP_PAIR);
+            const avatar_block *o = &c->block[b.w[WALK_B_WHAT] & 3u];
+            const uint64_t good = avatar_dsp_block(p, pairs, b.w[WALK_B_GOOD] | (uint64_t)b.w[WALK_B_GOOD_2] << 32, data);
+            passes += b.w[WALK_B_PASSES];
+            r->pairs += (uint32_t)__builtin_popcount(b.w[WALK_B_DONE]);
+            r->flags |= b.w[WALK_B_WHAT] >> 16;
+            if (b.w[WALK_B_CYCLES] > r->cycles) r->cycles = b.w[WALK_B_CYCLES];
+            if ((int)b.w[WALK_B_BEHIND] > r->behind) r->behind = (int)b.w[WALK_B_BEHIND];
+            if (!found) continue;
+            lock |= (int)b.w[WALK_B_AT] != at.at || (int)b.w[WALK_B_START] != c->lock.start || (int32_t)b.w[WALK_B_STEP] != c->lock.step || (int)b.w[WALK_B_UP] != c->lock.up ||
+                    b.w[WALK_B_DC] != ((uint32_t)(uint16_t)c->lock.dc[0].i | (uint32_t)(uint16_t)c->lock.dc[0].q << 16);
+            for (int i = 0; i < 2 * pairs; i++) {
+                const int here = (int)(o->good >> i & 1u), there = (int)(good >> i & 1u);
+                both += (uint32_t)(here && there), dsp_only += (uint32_t)(there && !here), c_only += (uint32_t)(here && !there);
+                no_turn += (uint32_t)(here && !there && !(b.w[WALK_B_DONE] >> i % pairs & 1u));
+                different += here && there && memcmp(data + i * AVATAR_WORD_BYTES, o->data + i * AVATAR_WORD_BYTES, AVATAR_WORD_BYTES) != 0;
+            }
+            r->words += (uint32_t)(2 * pairs);
+        }
+        r->bursts += found && blocks;
+        r->dsp_missed += found && !blocks, r->c_missed += !found && blocks;
+        r->both += both, r->dsp_only += dsp_only, r->c_only += c_only, r->no_turn += no_turn, r->different += different, r->passes += passes, r->lock_differs += lock;
+        if (say && (found || blocks))
+            fprintf(say, "compare: window %u: %u right in both, %u only by the DSP, %u only in C (%u had no turn), %u DIFFERENT; %s; %u passes, %d samples after the burst's end\n",
+                    w.head.w[WALK_H_SEQ], both, dsp_only, c_only, no_turn, different, !blocks ? "the DSP has nothing" : !found ? "C found no burst" : lock ? "LOCK DIFFERS" : "the same lock", passes,
+                    blocks ? (int)b.w[WALK_B_BEHIND] : 0);
+    }
+    free(w.data);
+    free(x);
+    free(c);
+    free(data);
     return k;
 }

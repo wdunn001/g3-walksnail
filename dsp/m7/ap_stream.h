@@ -11,6 +11,7 @@
 #define AP_STREAM_H
 
 #include "ap_copy.h"
+#include "ap_dsp.h"
 #include "../../include/walk_stream.h"
 
 #define IQ_RING             ((uint32_t)TG_S2DSP_IQ_RING_BASE)
@@ -69,6 +70,7 @@ static uint32_t stream_written(void) {
 
 /* What the host says meanwhile. Nonzero: this stream is over */
 static uint32_t stream_heed(void) {
+    dsp_step();
     (void)s2_dwc3_poll(&g_usb);
     if (!g_usb.configured || g_usb.n_setups != g_st.setups) g_st.stop = 1u;
     if (g_usb.ep1_out_done) {
@@ -95,6 +97,7 @@ static int stream_usb_idle(void) {
     const uint32_t c0 = cm7_cycles(), t0 = ap_now_ms();
     while (g_usb.ep1_in_busy && g_usb.configured) {
         (void)s2_dwc3_poll(&g_usb);
+        dsp_step();
         if ((uint32_t)(ap_now_ms() - t0) >= STREAM_USB_MS) {
             s2_dwc3_bulk_tx_abort(&g_usb);
             return -1;
@@ -130,15 +133,34 @@ static uint32_t stream_whole(uint32_t from) {
 
 static void stream_pick(uint32_t dst, uint32_t index, uint32_t samples, const walk_plan *p) {
     const uint32_t src = IQ_RING + 8u * index;
-    if (p->format == WALK_F_ONE8) copy_halves(dst, src + (p->pick >> 1) * 4u, samples, p->pick & 1u);
-    else copy_words(dst, src + p->pick * 4u, samples);
+    const uint32_t pick = walk_plan_pick(p->pick);
+    if (p->format == WALK_F_ONE8) copy_halves(dst, src + (pick >> 1) * 4u, samples, pick & 1u);
+    else copy_words(dst, src + pick * 4u, samples);
+}
+
+/* The DSP's blocks as they are done, until it has done or given up the burst. Nonzero: the host does not read any more */
+static int stream_blocks(uint32_t *bytes) {
+    const uint32_t each = walk_dsp_bytes(g_eng.b.dsp) + WALK_REC_BYTES;
+    for (;;) {
+        const uint32_t stop = stream_heed(), over = g_eng.state == ENG_OVER;
+        while (g_eng.outs) {
+            if (stream_usb_idle() != 0 || s2_dwc3_bulk_tx_start(&g_usb, engine_slot_at(g_eng.out[g_eng.outs_first]), each) != 0) return -1;
+            g_eng.outs_first = (g_eng.outs_first + 1u) % AD_SLOTS;
+            g_eng.outs--;
+            *bytes += each;
+        }
+        if (stop || over || g_dsp_is != WALK_DSP_IS_ON) return 0;
+    }
 }
 
 /* One window. Nonzero: the host does not read any more */
 static int stream_window(const walk_plan *p, uint32_t at, uint32_t seq, uint32_t skipped) {
     volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
     walk_rec h, t;
-    uint32_t copy = 0u, behind = 0u, sent = 0u, good = 0u, whole = 1u;
+    uint32_t copy = 0u, behind = 0u, sent = 0u, good = 0u, whole = 1u, blocks = 0u;
+    const uint32_t dsp = walk_plan_dsp(p->pick), works = dsp && g_dsp_is == WALK_DSP_IS_ON;
+    const uint32_t chunks = dsp & WALK_DSP_ONLY ? 0u : p->chunks;
+    if (works) dsp_window(dsp, at, p->period, seq, p->format == WALK_F_ONE16, g_st.place);
     g_st.wait_usb = g_st.wait_air = 0u;
     h.w[WALK_H_MAGIC]   = WALK_HEAD_MAGIC;
     h.w[WALK_H_SEQ]     = seq;
@@ -154,7 +176,7 @@ static int stream_window(const walk_plan *p, uint32_t at, uint32_t seq, uint32_t
     h.w[WALK_H_TURNS]   = 0u;
     if (stream_rec(&h) != 0) return -1;
 
-    for (uint32_t k = 0u; k < p->chunks && whole; k++) {
+    for (uint32_t k = 0u; k < chunks && whole; k++) {
         const uint32_t from = walk_add(at, k * WALK_CHUNK), end = walk_add(from, WALK_CHUNK);
         if (stream_until(walk_add(end, STREAM_READY), 0u)) break;
         const uint32_t late = (uint32_t)walk_diff(stream_written(), end);
@@ -180,6 +202,9 @@ static int stream_window(const walk_plan *p, uint32_t at, uint32_t seq, uint32_t
         good += whole;
     }
 
+    if (works && stream_blocks(&blocks) != 0) return -1;
+    if (dsp && !works && !chunks && stream_until(walk_add(at, p->chunks * WALK_CHUNK), 0u)) { /* no blocks and no samples: only to say so, at its time */ }
+
     t.w[WALK_T_MAGIC]    = WALK_TAIL_MAGIC;
     t.w[WALK_T_SEQ]      = seq;
     t.w[WALK_T_SENT]     = sent;
@@ -191,7 +216,7 @@ static int stream_window(const walk_plan *p, uint32_t at, uint32_t seq, uint32_t
     t.w[WALK_T_LAG]      = g_st.lag;
     for (uint32_t a = 0u; a < 4u; a++) t.w[WALK_T_CLIP + a] = mb->hw_clip[a];
     t.w[WALK_T_BEAT]     = mb->heartbeat;
-    t.w[WALK_T_RSV]      = 0u;
+    t.w[WALK_T_DSP]      = blocks | g_dsp_is << 16;
     return stream_rec(&t);
 }
 
@@ -240,6 +265,7 @@ static void stream_command(const struct fpvs_req *req, uint32_t len) {
         if (g_st.have_plan) {
             g_st.have_plan = 0u;
             p = g_st.plan;
+            if (walk_plan_dsp(p.pick)) (void)dsp_ready(); /* the first time it takes a while, and windows are left out */
             at = p.at == WALK_AT_NOW ? walk_add(stream_written(), WALK_CHUNK) : p.at;
             frac = 0u;
             left = p.count;

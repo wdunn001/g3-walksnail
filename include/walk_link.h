@@ -15,14 +15,15 @@
 #include "walk_track.h"
 
 #define WALK_WINDOW_SAMPLES (WALK_CHUNKS_MAX * WALK_CHUNK)
-#define WALK_WINDOW_BYTES   (8u * WALK_WINDOW_SAMPLES)
+#define WALK_WINDOW_BYTES   (8u * WALK_WINDOW_SAMPLES + WALK_BLOCKS_MAX)
 
 /* A window as it came */
 typedef struct {
     walk_rec head, tail;
     uint8_t *data;
     size_t   room;       /* bytes there: WALK_WINDOW_BYTES are always enough */
-    size_t   bytes;
+    size_t   bytes;      /* samples, and behind them */
+    size_t   blocks;     /* so many of the DSP's blocks, each with its record */
     uint32_t chunks;     /* whole ones that can be used, from the first on */
 } walk_window;
 
@@ -52,6 +53,11 @@ typedef struct {
     uint32_t   windows, bursts;
     int        metric;       /* of the last start signal, 32768: no noise */
     int        start;        /* and its place in the window, -1: none */
+    int        use_dsp;      /* 1: once the receiver knows how the signal is made, the DSP decodes it, and no samples come */
+    int        dsp_state;    /* WALK_DSP_IS_*, as the radio last said */
+    unsigned   dsp_bad;      /* windows in a row without a right word from it */
+    uint32_t   dsp_windows, dsp_words, dsp_right, dsp_flags; /* flags: of all blocks, WALK_B_* */
+    int        dsp_behind;   /* samples from a burst's end to its last block, the most so far */
 } walk_link;
 
 /* ops NULL: nothing is received, only bursts looked for */
@@ -59,6 +65,11 @@ int  walk_link_open(walk_link *l, uint32_t format, uint32_t pick, const walk_rec
 /* Returns 1 if the AP is to have l->track.plan */
 int  walk_link_window(walk_link *l, const walk_window *w);
 void walk_link_close(walk_link *l);
+
+/* The DSP's block at *at, counted in bytes behind the samples: its record and where its words begin; *at goes on. NULL: no more */
+const uint8_t *walk_block_next(const walk_window *w, size_t *at, walk_rec *rec);
+
+#define WALK_DSP_PATIENCE   8u  /* windows without a right word: samples again, the signal may be made in another way now */
 
 /* The samples of the antenna in place `slot`, on the scale of 12 bits */
 void walk_unpack(const walk_window *w, uint32_t slot, avatar_ci16 *out);

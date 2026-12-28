@@ -5,7 +5,7 @@
 
 ```text
 file    header (64 bytes), then windows
-window  head (64 bytes), tail (64 bytes), samples (tail word 2 x 4096 samples)
+window  head (64 bytes), tail (64 bytes), samples (tail word 2 x 4096 samples), blocks (tail word 14: so many bytes)
 ```
 
 The last word of each 64-byte record is a check: begin with 0x5a5a5a5a; for each of the 15 words before, turn left by 5 bits and XOR the word.
@@ -43,7 +43,7 @@ An 8-bit value is a 12-bit one without its low four bits. Readers here multiply 
 | 1 | number of the window since the start. One that is missing was lost on USB, or dropped because the disk was too slow |
 | 2 | number of its first sample, 0 to 22,937,599: the radio's timer, which starts again every 1024 ms |
 | 3 | chunks it should have |
-| 4 | format, as above |
+| 4 | format, as above, and what the DSP was to do << 16 (`WALK_DSP_*` in `include/walk_stream.h`) |
 | 5 | id of the plan it belongs to |
 | 6 | kHz at 0 Hz |
 | 7 | gain steps of antennas 0 to 3, a byte each: 45 dB less 2 dB a step |
@@ -65,8 +65,23 @@ An 8-bit value is a 12-bit one without its low four bits. Readers here multiply 
 | 8 | samples by which looks at timer and ring disagreed at the start |
 | 9 to 12 | the radio's clip counters of antennas 0 to 3 |
 | 13 | heartbeat of the radio program |
+| 14 | bytes of blocks behind the samples; the DSP << 16: 0 not used, 1 runs, 2 no program, 3 does not answer |
 
 All sample numbers of one recording may be off by the same few samples.
+
+## Blocks
+
+With `--dsp` the radio's DSP decodes the burst in each window besides, one antenna of it (`docs/avatar/DSP.md`). Behind the samples lie up to four blocks: the words, 384 bytes for each of 8, 16 or 24
+pairs, then a record "WIQB" (`WALK_B_*` in `include/walk_stream.h`). `tools/walkiq.py` passes over them.
+
+```sh
+walksnail_view record --channel=N --out=vtx.wiq --format=one8 --antenna=0 --bursts --dsp=qpsk --ports=2 --seconds=10
+walksnail_view compare vtx.wiq -v
+```
+
+`compare` runs the C receiver over the samples of each burst, told the same as the DSP, and counts words: right in both, only in one, right in both but not the same. The last must be 0,
+and so must the bursts whose start, carrier and scale are not the same numbers. Words only in C are ones that the DSP had no time for. Modulation and ports have to be right: `walksnail_view decode` of an
+earlier recording says them in its last line, as the options for `record`.
 
 ## On a PC
 

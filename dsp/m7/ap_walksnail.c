@@ -3,7 +3,7 @@
  *
  * Runs in place of the stock ap.img, next to our own L1C firmware (l1c_walksnail.c); no cp.img. It brings up the DWC3 USB
  * (1209:5332, EP1 OUT 0x01 / EP1 IN 0x81) and does the three commands of include/walk_bridge.h: read memory, tune the
- * receiver, stream windows of the sample ring (ap_stream.h). It writes no register for the host and has nothing to send on
+ * receiver, stream windows of the sample ring (ap_stream.h), and what the DSP made of them (ap_dsp.h). It writes no register for the host and has nothing to send on
  * the air. Taken from upstream's ap_fpvos.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later

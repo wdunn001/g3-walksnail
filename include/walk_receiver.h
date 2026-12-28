@@ -44,7 +44,7 @@ typedef struct {
 } walk_iq;
 
 /* Something the DSP made of the IQ; `type` is the receiver's own, from WALK_DSP_USER on */
-enum { WALK_DSP_HEVC_BYTES = 1, WALK_DSP_USER = 0x100 };
+enum { WALK_DSP_HEVC_BYTES = 1, WALK_DSP_USER = 0x100, WALK_DSP_AVATAR = WALK_DSP_USER /* a block and its record: WALK_BLOCK_MAGIC in walk_stream.h */ };
 
 typedef struct {
     uint32_t       type;
@@ -74,6 +74,7 @@ typedef struct {
     void *(*open)(const walk_sink *sink);                  /* NULL: it cannot */
     int   (*push_iq)(void *rx, const walk_iq *iq);         /* 0: taken, -1: not something it takes */
     int   (*push_dsp)(void *rx, const walk_dsp_result *r); /* the same */
+    uint32_t (*dsp_how)(void *rx);                         /* the signal as WALK_DSP_* of walk_stream.h, for a DSP to take over; 0: not known, or not for a DSP. May be NULL */
     void  (*flush)(void *rx);                              /* no more comes: what is held back goes out */
     void  (*close)(void *rx);
 } walk_receiver_ops;

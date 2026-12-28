@@ -1,14 +1,17 @@
 # Architecture
 
 A Walksnail Avatar receive mod in the making, from the fpvOS mod. Samples go from the radio to a receiver (`docs/avatar-rx.md`) or to a file
-(`docs/walkiq.md`). `docs/link.md` describes the way they take. None of it has run on goggles, and the receiver is too slow for live video there.
+(`docs/walkiq.md`). `docs/link.md` describes the way they take. None of it has run on goggles. The receiver on Linux
+is too slow for live video there, so the radio's DSP does its work once the signal is known.
 
 ## Parts
 
 ```text
-AP (M7)   dsp/m7/ap_walksnail.c        USB to the goggles' Linux: read shared memory, tune, stream windows of the IQ ring (ap_stream.h)
+AP (M7)   dsp/m7/ap_walksnail.c        USB to the goggles' Linux: read shared memory, tune, stream windows of the IQ ring (ap_stream.h),
+                                       start the DSP and give it its jobs (ap_dsp.h, avatar_engine.h)
+DSP       dsp/ceva/build_avatar_dsp.py  one antenna's samples from the ring to corrected code words in shared memory (docs/avatar/DSP.md)
 L1C (M7)  dsp/m7/l1c_walksnail.c       tunes the RFIC, controls the gain by those windows, fills the IQ ring. Mailbox: include/fpvos_l1c_lite.h
-Linux     service/walk_join.c          loads both, tunes, feeds the receiver, restores DJI's firmware; `record`, `decode`
+Linux     service/walk_join.c          loads both, tunes, feeds the receiver, restores DJI's firmware; `record`, `decode`, `compare`
           service/walk_feed.c, _link.c reads USB in a thread; follows the bursts (walk_track.c), unpacks samples
           service/walk_record.c        windows to a file and back; tools/walkiq.py reads them on a PC
           include/walk_receiver.h      what a receiver implements: IQ or DSP results in, HEVC access units and OSD out
@@ -22,10 +25,8 @@ UI        preload/, channels.c         Select Aircraft row, OSD, recording, chan
 
 ## Missing for a receiver
 
-- Speed. `service/avatar_receiver.c` is the reference in plain C, and needs at least 7 times what one core of the goggles has, for one antenna
-  (`docs/link.md`). The DSP is to do most of its work; then its results travel in place of samples.
-- No CEVA DSP image. The toolchain stays in `dsp/ceva/sdk/`.
-- Any proof on goggles. `docs/link.md` lists what has to be asked of them.
+- More than one antenna on the DSP, and a second try for blocks in fast flight (`docs/avatar/DSP.md`).
+- Any proof on goggles. `docs/link.md` and `docs/avatar/DSP.md` list what has to be asked of them.
 
 ## No transmit
 

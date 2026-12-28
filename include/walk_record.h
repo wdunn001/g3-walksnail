@@ -14,7 +14,7 @@
 #define WALK_FILE_VERSION   1u
 
 typedef struct {
-    uint32_t format, pick;
+    uint32_t format, pick;  /* pick: with WALK_DSP_* << 8 the DSP decodes the bursts besides */
     int      follow;        /* only windows with bursts in them, once some were found; else all there is */
     uint32_t windows;       /* 0: until `stop` */
     uint32_t khz;           /* for the file's header */
@@ -43,7 +43,24 @@ typedef struct {
     uint32_t windows, bursts, pictures, over; /* over: windows that took longer than a period */
     uint64_t bytes;                           /* of video */
     double   mean_us, most_us;
+    uint32_t how;                             /* the last signal with right words, WALK_DSP_*; 0: none, or not for the DSP */
 } walk_decode_result;
 int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r);
+
+/* A recording whose windows have samples and the DSP's words of the same burst (`record --dsp`): the C receiver does each burst again, with one antenna, as the DSP is
+ * told to, and the two are held against each other. `say`: a line for each burst, or NULL. Returns -1 if it cannot be read. */
+typedef struct {
+    uint32_t windows, bursts;    /* with a burst that both have found */
+    uint32_t dsp_missed, c_missed; /* bursts that only the C receiver, or only the DSP found */
+    uint32_t words, both, dsp_only, c_only; /* right in both; only in one of them */
+    uint32_t no_turn;            /* of c_only: the DSP did not get to them */
+    uint32_t different;          /* right in both by their checks, and yet not the same: that must never be */
+    uint32_t lock_differs;       /* bursts whose start, carrier, scale or DC are not the same number */
+    uint32_t passes, pairs;
+    int      behind;             /* samples from a burst's end to its last block, at most */
+    uint32_t cycles;             /* the AP's, for finding a burst and locking to it, at most */
+    uint32_t flags;              /* WALK_B_*, of all blocks */
+} walk_compare_result;
+int walk_compare_file(FILE *f, FILE *say, walk_compare_result *r);
 
 #endif /* WALK_RECORD_H */

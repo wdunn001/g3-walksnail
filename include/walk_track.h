@@ -14,7 +14,7 @@
 
 #define WALK_BURST          119296u
 #define WALK_BURST_CHUNKS   31u
-#define WALK_BEFORE         5120
+#define WALK_BEFORE         WALK_BEFORE_START
 #define WALK_PERIOD_256     41075823   /* 7163.055 us in 256ths of a sample */
 #define WALK_PERIOD_SPAN    16430      /* it is taken to be right to 400 ppm */
 #define WALK_REACH          2560       /* samples either side in which a start is looked for, once a place is known */
