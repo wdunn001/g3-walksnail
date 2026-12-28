@@ -311,8 +311,8 @@ the usual subcommands: 0 heartbeat, 1 release, 2 clear, 3 string (row, column, a
 All are BPSK. Symbol 2 is known, symbols 3 to 8 carry the message. Let c = 0..431 count the carriers in ascending K. Sequence A
 is that of section 3. The rules in this section were found for this document; upstream has only tables. [V]
 
-* **Symbol 2 (training):** bit `= 1 ^ A[1023 - c]`, bit 0 is +1 and bit 1 is -1. Two carriers do not follow the rule and have the opposite sign: the last of each half, K = -1 and K = 216.
-* **Signs in symbols 3 to 8**, d = 0..5: carrier K is inverted by `A[(688 + d - K) mod 2047] ^ (d mod 2)`.
+* **Symbol 2 (training):** bit `= 1 ^ A[1443 - c]`, bit 0 is +1 and bit 1 is -1. Two carriers do not follow the rule and have the opposite sign: the last of each half, K = -1 and K = 216.
+* **Signs in symbols 3 to 8**, d = 0..5: carrier K is inverted by `A[(1108 + d - K) mod 2047] ^ (d mod 2)`.
 * **Fixed carriers:** K mod 9 = 6, 3, 0 for d mod 3 = 0, 1, 2, 48 per symbol. They carry bit 0 before the sign is applied. One of the 48 values of d = 2 differs from the rule in the reference table.
 * **Parity bits of the code are sent inverted**, as on the downlink in the view of `ar8030_ldpc.c`.
 * **Rotation:** symbol 2 + q is multiplied by j^q, q = 0..6. Together with the `d mod 2` above this is a turn of -90 degrees per symbol.
@@ -396,7 +396,7 @@ are extras, of which 5878 was tested by one user. 5660 and 5914 MHz exist. Modes
 4096 samples at 22.4 MS/s: one 1024-sample symbol sent four times without a prefix, so the spacing is 21.875 kHz. BPSK on k = -432..-1, 1..432.
 Its RMS equals that of the burst. The centre of the burst after it lies 21.875 kHz *below* the grid of the start signal. [O fastpkt.h, stream/tables] [R]
 
-Rule found for this document: with c = 0..863 counting ascending k, the bit is `A[1456 - c]`, inverted for k < 0. Bit 1 is -1. The
+Rule found for this document: with c = 0..863 counting ascending k, the bit is `A[1876 - c]`, inverted for k < 0. Bit 1 is -1. The
 last carrier, k = 432, has the opposite sign. [V: 863 of 864] The overall sign has no meaning for a receiver.
 
 The four equal parts give a simple detector: correlate the signal with itself 1024 samples later.
