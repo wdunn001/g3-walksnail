@@ -29,6 +29,9 @@ DJI Goggles 3 (`zv902`, fw `01.00.1600`) Sparrow2 (C5) modem SoC:
      (8 words) takes ~44,000 packets, ~70 us. At most 20 passes a job (24 at MCS 10), so that a bad signal cannot hold up the ring;
      a pair gets 6 of them, at the base rates 12. Four pairs at rate 3/4 (MCS 8) with all 20 come to ~320,000 packets, ~50 us more
      than at MCS 6; six at rate 2/3 (MCS 10) with all 24 to ~435,000. The longest whole job seen live is 874 us, the bridge gives up at 1,100.
+   - The Walksnail Avatar's code (`dsp/ceva/avatar_ldpc.py`, in C `include/avatar_ldpc.h`) goes through the same decoder: it is this code with
+     the parity half inverted, so its parity columns get the copy that Open8030's data columns get, and the other way round. Run it for the check, with
+     `cost` for passes and packets at several noise levels. Not in an image yet.
    - Memory is tight at MCS 10: its last two planes of soft values lie where the other rates' tables go, and it fetches one pair's
      table at a time. So they are made only after the look for a base rate, which needs that place for tables too.
    - The tables are written by the host at start, to SHARERAM: 12 pairs' at `dsp_maps_base` behind the image, the others at `dsp_maps2_base`. They are never in the image.

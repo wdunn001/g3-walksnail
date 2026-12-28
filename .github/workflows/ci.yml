@@ -26,6 +26,8 @@ jobs:
             service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
             test/ar8030_codecs_test.c -o /tmp/ar8030_codecs_test
           /tmp/ar8030_codecs_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude service/ar8030_ldpc.c test/avatar_ldpc_test.c -lm -o /tmp/avatar_ldpc_test
+          /tmp/avatar_ldpc_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
             service/ar8030_dsp_rx.c service/s2_loader.c service/ar8030_tx.c service/fpvos_rx.c \
             service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
