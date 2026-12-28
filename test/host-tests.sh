@@ -29,4 +29,11 @@ AVATAR="service/avatar_rx.c service/avatar_phy.c service/avatar_fft.c service/ar
 python3 dsp/ceva/avatar_tables.py --check
 python3 test/avatar_fft_dsp.py
 run avatar_rx_test -O2 $AVATAR test/avatar_sim.c
+$CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
+python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}'
+python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --cfo 7000 --snr 17
+$CC -O2 -fsanitize=undefined service/avatar_stream.c test/avatar_stream_test.c -o /tmp/avatar_stream_test
+timeout 120 /tmp/avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
+$CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c test/avatar_sim.c test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
+timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 echo ALL HOST TESTS OK
