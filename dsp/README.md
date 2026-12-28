@@ -10,3 +10,5 @@ tinkerglass's `build.images`.
   (`rxdfe.c`). Orders come through a mailbox (`include/fpvos_l1c_lite.h`). No transmit code.
 - `ceva/sdk/`: upstream's MIT CEVA-XC toolchain, kept for the DSP image of an Avatar receiver. Upstream's DSP
   programs were for Open8030 and are only in the history.
+- `ceva/avatar_ldpc.py` (in C `include/avatar_ldpc.h`): the Avatar's code through the Open8030 decoder kernel. Its parity
+  half is inverted, so the parity and data column copies swap. Run it for the check, with `cost` for figures. Not in an image yet.

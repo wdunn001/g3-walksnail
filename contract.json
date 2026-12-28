@@ -59,6 +59,8 @@
     "rxdfe_door2_base": 1376845824,
     "rxdfe_door2_wr_cnt": 1376846052,
     "rxdfe_door2_lane_stride": 179200,
-    "rxdfe_door2_ring_words": 44800
+    "rxdfe_door2_ring_words": 44800,
+    "dsp_maps_base": 1932207872,
+    "dsp_maps2_base": 1932394496
   }
 }

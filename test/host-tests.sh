@@ -23,4 +23,5 @@ run fpvos_session_test service/fpvos_session.c service/s2_loader.c
 run fpvos_supervisor_test service/fpvos_session.c
 run fpvos_aircraft_test
 run fpvos_rec_test
+run avatar_ldpc_test -O2 service/ar8030_ldpc.c
 echo ALL HOST TESTS OK
