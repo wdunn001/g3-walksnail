@@ -221,6 +221,8 @@ def decode_burst(x, layout='auto', back=0):
         for two in (False, True):
             v = 0
             for r in range(2, 50):
+                if not Y[r].any():                                        # nothing sent in this symbol
+                    continue
                 m, val, own = pilots(r, two); z = Y[r][m] * val; z = z[own == 0]; v += abs(np.sum(z[1:] * z[:-1].conj())) / np.sum(abs(Y[r][m]) ** 2)
             sc.append(v)
         layout = '2' if sc[1] > sc[0] else '1'
@@ -239,19 +241,21 @@ def decode_burst(x, layout='auto', back=0):
                     i = np.concatenate([w[0] for w in q]); z = np.concatenate([Y[rr][ix] * v for ix, v, rr in q]); o = np.argsort(i); H.append(interp(K[i[o]], z[o])[~m])
                 h0, h1 = H; y0, y1 = Y[r][~m] * signs(r)[~m], Y[r + 1][~m] * signs(r + 1)[~m]; i = r - rows[0]
                 s[i] = h0.conj() * y0 + h1 * y1.conj(); s[i + 1] = h1.conj() * y0 - h0 * y1.conj(); pw[i] = pw[i + 1] = abs(h0) ** 2 + abs(h1) ** 2
+        if not pw.all():
+            out.append(dict(block=g, layout=int(layout), bits=0, copies=0, ok=False)); continue
         s /= pw; p2 = np.mean(abs(s) ** 2); s /= p2 ** .5; real = abs(np.mean(s ** 2)) > .7
-        tries = [(1, 2), (1, 1)] if real else [(2, 1), (4, 1), (6, 1)]; rec = None
+        tries = [(1, 2), (1, 1)] if real else [(2, 1), (4, 1), (6, 1)]; rec = None; fixed = 0
         for bits, copies in tries:
             L = soft(s, np.full(s.shape, .02), bits); r, d, q = places(bits, copies); v = L[r, d, q]
             if copies == 2:
                 v = v + L[r, d + 768, q]
-            llr = np.zeros(len(v)); llr[code_index(len(v) // 2304)] = v; hard, bad = ldpc_decode(llr.reshape(-1, 2304), 30)
+            llr = np.zeros(len(v)); llr[code_index(len(v) // 2304)] = v; hard, bad = ldpc_decode(llr.reshape(-1, 2304), 30); fixed = int((hard.ravel() != (llr > 0)).sum())
             if bad.any():
                 continue
             rec = parse_block(descramble(hard[:, :1152]).tobytes())
             if rec:
                 break
-        out.append(dict(block=g, layout=int(layout), bits=bits, copies=copies, ok=rec is not None, **(rec or {})))
+        out.append(dict(block=g, layout=int(layout), bits=bits, copies=copies, ok=rec is not None, corrected=fixed, **(rec or {})))
     return out
 
 

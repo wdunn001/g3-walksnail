@@ -13,7 +13,11 @@ Other keys are ignored. Blocks it cannot read are left out or have "ok": false.
 
 Result: a block with other content than the reference is WRONG, a block the reference reads and the candidate does not is MISSING,
 a block only the candidate reads is EXTRA (against stored output that is WRONG, because every block is listed there).
-Exit code 0 only if nothing is wrong, nothing is missing and at least one block was compared. With --snr, --allow-missing N accepts N missing blocks."""
+Exit code 0 only if nothing is wrong and nothing is missing. --allow-missing N accepts N missing blocks, but each vector needs one that is the same.
+Control: for each vector the candidate also gets noise in place of the signal. If it reports a block there, it fails: it does not read its input.
+
+What a pass means: the candidate agrees with the stored output, or with the reference decoder. Column "signal" says who made the signal: "own" ones come
+from avatar_model.py and prove agreement with PROTOCOL.md only; "reference" ones come from the reference's own generators. None is a recording."""
 import argparse, json, os, re, shlex, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -68,11 +72,28 @@ def run_reference(tool, tables, iq, tmp):
 def impair(src, dst, snr, cfo, seed):
     import numpy as np
     from avatar_model import BURST, START, load
-    x = load(src); rng = np.random.default_rng(seed); p = np.mean([np.mean(abs(x[b + START + 4608:b + BURST]) ** 2) for b in range(0, len(x), BURST)])
+    x = load(src); rng = np.random.default_rng(seed); p = np.mean(abs(x[x != 0]) ** 2)                 # blanked and unused symbols do not count
     x = x / p ** .5 * np.exp(2j * np.pi * cfo * np.arange(len(x)) / 22.4e6)
     if snr is not None:                                                    # SNR in the occupied 1728 of 2048 carriers
         x = x + rng.normal(size=(len(x), 2)) @ [1, 1j] * (10 ** (-snr / 10) * 2048 / 1728 / 2) ** .5
     x.astype(np.complex64).tofile(dst)
+
+
+def control(src, dst):
+    import numpy as np
+    n = os.path.getsize(src) // 8; rng = np.random.default_rng(99)
+    (rng.normal(size=(n, 2)) @ [1, 1j] / 2 ** .5).astype(np.complex64).tofile(dst)
+
+
+def run_candidate(cmd, iq):
+    """(blocks, None) or ({}, what went wrong)"""
+    r = subprocess.run([w.replace('{iq}', iq) for w in shlex.split(cmd)], capture_output=True, text=True)
+    try:
+        if r.returncode:
+            raise ValueError('exit code %d: %s' % (r.returncode, r.stderr.strip()[-200:]))
+        return parse(r.stdout), None
+    except (ValueError, KeyError, TypeError) as e:
+        return {}, 'candidate output not usable: %s' % e
 
 
 def main():
@@ -90,16 +111,15 @@ def main():
             for snr in a.snr or [None]:
                 iq = os.path.join(tmp, 'x.cf32'); impair(os.path.join(a.vectors, v['file']), iq, snr, a.cfo, a.seed)
                 ref = run_reference(*a.reference, iq, tmp) if a.reference else parse(open(os.path.join(a.vectors, v['expected'])).read())
-                r = subprocess.run([w.replace('{iq}', iq) for w in shlex.split(a.candidate)], capture_output=True, text=True); note = ''
-                try:
-                    if r.returncode:
-                        raise ValueError('exit code %d: %s' % (r.returncode, r.stderr.strip()[-200:]))
-                    cand = parse(r.stdout)
-                except (ValueError, KeyError, TypeError) as e:
-                    cand, note = {}, 'candidate output not usable: %s' % e
-                wrong, missing, extra = compare(ref, cand, not a.reference); count += len(ref)
-                fail = bool(wrong or note or len(missing) > a.allow_missing); bad |= fail
-                print('%-4s %-22s %-8s reference %d, same %d, wrong %d, missing %d, extra %d %s' % ('FAIL' if fail else 'ok', v['name'], 'clean' if snr is None else '%g dB' % snr, len(ref), len([k for k in ref if cand.get(k) == ref[k]]), len(wrong), len(missing), len(extra), note))
+                cand, note = run_candidate(a.candidate, iq); wrong, missing, extra = compare(ref, cand, not a.reference); same = [k for k in ref if cand.get(k) == ref[k]]; count += len(same)
+                if not note and snr == (a.snr or [None])[0]:
+                    noise = os.path.join(tmp, 'n.cf32'); control(iq, noise); ghost, note = run_candidate(a.candidate, noise)
+                    if ghost:
+                        note = 'CONTROL: reports %d blocks when given only noise' % len(ghost)
+                if not ref and snr is None:
+                    note = 'the reference has no block to compare'
+                fail = bool(wrong or note or len(missing) > a.allow_missing or (ref and not same)); bad |= fail
+                print('%-4s %-18s signal %-9s %-6s reference %d, same %d, wrong %d, missing %d, extra %d %s' % ('FAIL' if fail else 'ok' if ref else 'none', v['name'], 'own' if v['signal_from'].startswith('avatar_model') else 'reference', 'clean' if snr is None else '%g dB' % snr, len(ref), len(same), len(wrong), len(missing), len(extra), note or ''))
                 for k, f in wrong:
                     print('       burst %d block %d differs: %s' % (*k, ', '.join(f)))
     if not count:

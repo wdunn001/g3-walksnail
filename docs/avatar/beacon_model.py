@@ -11,6 +11,7 @@ import numpy as np
 from avatar_model import A, BASE, S, ODD
 
 LEN, K = 5247, np.r_[-216:0, 1:217]
+TRAIN1, TRAIN2, DATA = 767, 1279, 1791                        # section 11.1, sample numbers in the beacon; DATA: prefix of the first data symbol
 Z = 24
 SH = np.where(BASE < 0, -1, BASE * Z // 96)
 _c = np.arange(Z)
@@ -43,7 +44,7 @@ def training():
 
 def demod(x):
     """2304 soft values of the data places, positive for bit 0, channel removed with the training symbol"""
-    x = x[63:]; f = [np.fft.fft(x[576 * s + 64:][:512])[K % 512] for s in range(2, 9)]; h = f[0] * training(); out, fixed = [], []
+    f = [np.fft.fft(x[at:at + 512])[K % 512] for at in [TRAIN2] + [DATA + 576 * d + 64 for d in range(6)]]; h = f[0] * training(); out, fixed = [], []
     for d in range(6):
         y = (f[1 + d] / h * (-1j) ** (d + 1)).real * signs(d); out.append(y[data_mask(d)]); fixed.append(y[~data_mask(d)])
     return np.concatenate(out), np.concatenate(fixed)

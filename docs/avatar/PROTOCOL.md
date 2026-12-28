@@ -5,10 +5,17 @@ This document describes signals and message bytes. It was written by the one per
 programs are built. Implementers should work from this file, the vectors beside it and the AGPL sources of this repository.
 Do not open the GPL project.
 
-**Status:** complete as far as the sources go. The downlink rules (sections 2 to 10.1, 14) were tested against the reference tools in
-both directions, see `vectors/README.md`. Two things exist upstream only as copied data and are not repeated here: the first 703 samples of
-the beacon (11.3) and the header bits of the video burst (15). The beacon's bit order has no rule either, but can be computed from
-recorded beacons (11.4). Nothing here has been tested on air by us.
+**Status:** enough to write a video receiver. Not enough to send a beacon: its first 767 samples (11.1) and its bit order (11.4) have no
+known rule. The header code (15), 64QAM at rate 2/3 and more are open, see section 16.
+
+**What "tested" means here.** Nothing was tested on air, and no recording of a real VTX or real goggles was available. Two checks were made by calculation:
+
+1. The reference decoder read QPSK, 16QAM, 64QAM and BPSK signals made from these rules. This happens when the vectors are made
+   (`make_vectors.sh`, needs the GPL tools), not in the normal test run.
+2. Rules written here read signals made by the reference's own generators: all four modulations, and beacons. `test_vectors.py` repeats this
+   on the stored signals, and shows that changing a rule makes them unreadable.
+
+An error that upstream shares would pass both.
 
 ## 0. How to read the source marks
 
@@ -37,7 +44,7 @@ after each beacon it hears. Without beacons the VTX stops sending video after 2 
 | VTX start signal begins | about 1288 us (350.6 us after the beacon ends) | [O PORTING.md] [R] |
 | Header symbol 0 begins | about 1471 us | same |
 | Burst ends | about 6613 us | same |
-| Next beacon | 7163 us | same |
+| Next beacon | 7163.055 us | same |
 
 The VTX follows the beacon in time, so a receiver that sends beacons knows where to look. The VTX carrier follows the goggles'
 carrier to about 2 kHz. [R] Upstream kept beacon jitter near 1 us rms; the tolerance limit is not known.
@@ -45,7 +52,7 @@ carrier to about 2 kHz. [R] Upstream kept beacon jitter near 1 us rms; the toler
 Lengths: the burst body is 50 symbols = 115,200 samples at 22.4 MS/s = 5.143 ms. The start signal before it is 4096 samples =
 182.86 us. Together 119,296 samples = 5.326 ms.
 
-Upstream also has a transmit path that sends only the first 4 ms of a burst (start signal, header, blocks 0 to 2). Real goggles
+Upstream also has a transmit path that sends only the first 4.1 ms of a burst (start signal, header, blocks 0 to 2). Real goggles
 accept it. [R]
 
 ## 2. Downlink numerology (20 MHz video burst)
@@ -198,6 +205,9 @@ This applies to code bits as defined by sections 6 and 7, with no further invers
 of a check exactly when it contains an odd number of parity bits. Block row 5 is the only such row: it has three, because the middle entry of the weight-3
 parity column is there. Use one of the two views, not both.
 
+**Check this in a test:** if the odd row is put one block row off, a decoder still returns the right data from a clean signal, but it changes 96 correct parity bits
+in every codeword to get there, and loses sensitivity. On a clean signal the received bits must satisfy all checks *before* any correction. [V]
+
 Decoder settings that worked upstream: normalised min-sum, factor 0.8 to 0.875, 25 to 40 iterations. Only the settings are given; any
 decoder will do.
 
@@ -304,41 +314,52 @@ the usual subcommands: 0 heartbeat, 1 release, 2 clear, 3 string (row, column, a
 | FFT length, prefix, symbol | 512, 64, 576 samples |
 | Carrier spacing | 10.9375 kHz |
 | Carriers | K = -216..-1, 1..216 (432, 4.7 MHz) |
-| Symbols | 9 = 5184 samples, plus 63 samples before them: 5247 = 0.937 ms |
+| Length | 5247 samples = 0.937 ms |
 | Centre | 2.5 MHz above the channel centre |
 
 [O beacongen.h, PORTING.md; measured on real goggles] [R]
 
-### 11.2 Symbols 2 to 8
+**Timeline.** This is the only sample count used in this document, in `beacon_model.py` and in the vectors. Sample 0 is the first sample of the beacon.
 
-All are BPSK. Symbol 2 is known, symbols 3 to 8 carry the message. Let c = 0..431 count the carriers in ascending K. Sequence A
+| Samples | Length | Content |
+|---|---|---|
+| 0..510 | 511 | start pattern, section 11.3 |
+| 511..766 | 256 | second pattern, section 11.3 |
+| 767..1278 | 512 | training symbol, first copy, without a prefix |
+| 1279..1790 | 512 | training symbol, second copy, directly after the first |
+| 1791 + 576 d .. 2366 + 576 d | 576 each | data symbol d = 0..5: prefix of 64, then 512 samples |
+
+511 + 256 + 512 + 512 + 6 x 576 = 5247. Only the six data symbols have the 576-sample form. The lengths suggest that the real signal begins one
+sample earlier: 4 x 128 + 256 + 2 x 512. Upstream's samples begin at sample 0 of this table.
+
+The FFT windows of a demodulator start at 1279 for the training symbol (767 works as well) and at 1855 + 576 d for data symbol d.
+
+Upstream cuts the same samples differently: 63 samples and nine slots of 576. Slots 0 and 1 of that count are not symbols, only a cut through the
+start and the first training copy. Slot 2 (1215..1790) begins with the last 64 samples of the first copy, which look like its prefix. Slots 3 to 8 are data symbols 0 to 5.
+Both counts put every sample at the same place. [V: `test_beacon_timeline`] In the vectors, samples 0..766 are zero.
+
+### 11.2 Training and data symbols
+
+All are BPSK. The training symbol is known, the six data symbols carry the message. Let c = 0..431 count the carriers in ascending K. Sequence A
 is that of section 3. The rules in this section were found for this document; upstream has only tables. [V]
 
-* **Symbol 2 (training):** bit `= 1 ^ A[1443 - c]`, bit 0 is +1 and bit 1 is -1. Two carriers do not follow the rule and have the opposite sign: the last of each half, K = -1 and K = 216.
-* **Signs in symbols 3 to 8**, d = 0..5: carrier K is inverted by `A[(1108 + d - K) mod 2047] ^ (d mod 2)`.
+* **Training symbol:** bit `= 1 ^ A[1443 - c]`, bit 0 is +1 and bit 1 is -1. Two carriers do not follow the rule and have the opposite sign: the last of each half, K = -1 and K = 216.
+* **Signs in data symbol d**, d = 0..5: carrier K is inverted by `A[(1108 + d - K) mod 2047] ^ (d mod 2)`.
 * **Fixed carriers:** K mod 9 = 6, 3, 0 for d mod 3 = 0, 1, 2, 48 per symbol. They carry bit 0 before the sign is applied. One of the 48 values of d = 2 differs from the rule in the reference table.
 * No other inversion is needed if the code bits are made with the odd checks of section 11.4.
-* **Rotation:** symbol 2 + q is multiplied by j^q, q = 0..6. Together with the `d mod 2` above, symbols 3 to 8 turn by -90 degrees from one to the next.
+* **Rotation:** data symbol d is multiplied by j^(d+1), relative to the training symbol. Together with the `d mod 2` above, data symbols turn by -90 degrees from one to the next.
 
 The other 384 carriers of each symbol, 2304 in all, carry 576 code bits four times. The order is in section 11.4.
 
-### 11.3 Start of the beacon
+### 11.3 Start of the beacon (samples 0..766)
 
-Sample numbers count from the first of the 5247 samples.
+* **0..510:** four periods of 128 samples; each is the negative of the one before, and the first lacks its first sample. So the tones are at K mod 4 = 2, from -214 to 214 (108 tones). Their amplitudes differ. No rule was found: not BPSK, not QPSK, none of the sequences here.
+* **511..766:** 256 samples with energy on all even K in the band. They match neither the pattern before nor the training symbol, and none of the sequences here. Unknown.
 
-| Samples | Content |
-|---|---|
-| 0..511 | Four periods of 128 samples; each is the negative of the one before. So the tones are at K mod 4 = 2, from -214 to 214 (108 tones). Their amplitudes differ. No rule was found: not BPSK, not QPSK, none of the sequences here. |
-| 512..702 | 191 samples that match neither the pattern before nor the training symbol. Unknown. |
-| 703..766 | prefix of the training symbol: its last 64 samples |
-| 767..1278 | training symbol of 11.2, first copy |
-| 1279..1790 | the same symbol again. In the count of 11.1 this is symbol 2 |
-| 1791.. | symbols 3 to 8 with prefix |
+Upstream has everything before the second training copy as a table, averaged from recordings of real goggles. From sample 767 on the rule of 11.2
+replaces it: table and rule correlate with 0.99 in every stretch of 32 samples. [V]
 
-From sample 703 on everything can be computed [V: the recording and the rule correlate with 0.89; the rest is filtering and noise in the recording].
-The tables of upstream average recordings of real goggles.
-
-**How to get samples 0..702 without copying:** record the owner's goggles, find each beacon by its training symbol, remove frequency offset
+**How to get samples 0..766 without copying:** record the owner's goggles, find each beacon by its training symbol, remove frequency offset
 and phase with the training symbol, resample to one time grid and average some hundred beacons. The same was done for the 5 MHz
 link in this repository (`k_short` in `service/fpvos_reply.c`). A VTX may also accept something else here; that needs a test by the owner.
 
@@ -346,8 +367,8 @@ link in this repository (`k_short` in `service/fpvos_reply.c`). A VTX may also a
 
 * **Whitening:** the 36 message bytes, most significant bit first, are 288 bits. Bit k is XORed with `S[(5097 + k) mod 32767]`, as on the downlink. [V]
 * **Code:** the base matrix and check rule of section 8 with z = 24, n = 576 and shifts `floor(s / 4)`. Checks 120..143 (block row 5) are odd, the others even. [V] The code bits defined this way are the ones sent; there is no further inversion.
-* **Four-copy format** (upstream sends every beacon this way, and VTX accept it [R]): count the 384 data carriers of symbol 3 in ascending K, then symbol 4 and so on: places 0..2303. Place p < 1152 carries information bit C[p]. Place p + 1152 carries parity bit C[p] + 288. Each value 0..287 occurs four times in C. [V]
-* **Two-copy format** (real goggles use it once connected; upstream only reads it [O bdec.h]): upstream uses data from symbols 3 to 5 only, 1152 places. The list N gives the code bit 0..575 of each place, and `C[p] = floor(N[p] / 2)`. With lists a, b, c of 192 entries, N is a, b, b + 288, c, c + 288, and a + 288 moved on by one place in a circle. [V] Signs as in 11.2.
+* **Four-copy format** (upstream sends every beacon this way, and VTX accept it [R]): count the 384 data carriers of data symbol 0 in ascending K, then data symbol 1 and so on: places 0..2303. Place p < 1152 carries information bit C[p]. Place p + 1152 carries parity bit C[p] + 288. Each value 0..287 occurs four times in C. [V]
+* **Two-copy format** (real goggles use it once connected; upstream only reads it [O bdec.h]): upstream uses data symbols 0 to 2 only, 1152 places. The list N gives the code bit 0..575 of each place, and `C[p] = floor(N[p] / 2)`. With lists a, b, c of 192 entries, N is a, b, b + 288, c, c + 288, and a + 288 moved on by one place in a circle. [V] Signs as in 11.2.
 
 **There is no known rule for C or N.** Upstream has copied tables, from recordings. They are not repeated here. C can be computed from
 beacons whose message is known, because each place shows the same bit from beacon to beacon as exactly one code bit:
