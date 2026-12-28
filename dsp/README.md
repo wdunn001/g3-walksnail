@@ -12,3 +12,5 @@ tinkerglass's `build.images`.
   programs were for Open8030 and are only in the history.
 - `ceva/avatar_ldpc.py` (in C `include/avatar_ldpc.h`): the Avatar's code through the Open8030 decoder kernel. Its parity
   half is inverted, so the parity and data column copies swap. Run it for the check, with `cost` for figures. Not in an image yet.
+- `ceva/avatar_front.py`: that decoder's soft values from a symbol's samples, as `service/avatar_rx.c` makes them with one antenna. Tables: `service/avatar_front.c`.
+  Formats, memory and packets: `docs/avatar/DSP.md`. Run it for the check, with `cost` for figures. Not in an image yet.
