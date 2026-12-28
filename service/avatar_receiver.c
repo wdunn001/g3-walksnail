@@ -103,6 +103,7 @@ static void work(radio_rx *rx, int last) {
     }
     if (!ants) return;
     rx->cfg = avatar_config_usual(ants);
+    rx->cfg.whole = 3; /* carriers up to 76 kHz off, 13 ppm. The usual 33 kHz are too few for two devices with crystals of their own */
     for (;;) {
         avatar_found f;
         /* the search sees a start signal's best place only with some of what follows it */
