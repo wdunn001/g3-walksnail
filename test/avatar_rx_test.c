@@ -162,6 +162,18 @@ static void test_one_noisy(void) {
     for (int k = 0; k < 4; k++) assert(!once("one antenna 15 dB worse", AVATAR_QPSK, 1, &p, &cfg));
 }
 
+/* Two paths, one coming nearer and one going away at 26 m/s: 9 symbols are too long to take the channel for a constant */
+static void test_moving(void) {
+    avatar_config cfg = avatar_config_usual(1);
+    sim_path p;
+    sim_path_plain(&p, 20);
+    p.paths = 2;
+    p.path[0].hz = 500, p.path[1].hz = -500, p.path[1].delay = 20, p.path[1].gain[0][0] = 0.4, p.path[1].gain[0][1] = 0.4 * I;
+    assert(!once("moving", AVATAR_QAM64, 1, &p, &cfg));
+    cfg.again = 0;
+    assert(once("moving, one try", AVATAR_QAM64, 1, &p, &cfg));
+}
+
 /* Nothing found in noise, in a tone or in a burst's middle */
 static void test_nothing(void) {
     const avatar_ci16 *const x[AVATAR_ANTS] = { g_x[0], g_x[1], g_x[2], g_x[3] };
@@ -221,6 +233,7 @@ int main(void) {
     test_troubles();
     test_antennas();
     test_one_noisy();
+    test_moving();
     test_silence();
     test_nothing();
     printf("avatar_rx_test: ok\n");

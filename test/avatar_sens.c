@@ -35,6 +35,7 @@ static const way k_steps[] = {
 };
 static const way k_less[] = {
     { "fixed point", FX(.limit = 0) },
+    { "  bad blocks again over 3 symbols", FX(.again = 1) },
     { "  6 passes", FX(.passes = 6) },
     { "  8 passes", FX(.passes = 8) },
     { "  25 passes", FX(.passes = 25) },
@@ -57,6 +58,7 @@ static const way k_way[] = {
     { "float: all measured", FL(.passes = 12, .wide = 1) },
     { "fixed point", FX(.limit = 0) },
     { "  channel over 3 symbols", FX(.wide = 0) },
+    { "  bad blocks again over 3 symbols", FX(.again = 1) },
     { "  no common phase", FX(.common = 0) },
     { "  carrier and clock not followed", FX(.follow = 0) },
     { "float: one channel a block", FL(.passes = 12, .wide = 1, .still = 1) },

@@ -13,7 +13,7 @@
 typedef avatar_ci16 c16;
 
 avatar_config avatar_config_usual(int ants) {
-    return (avatar_config){ .ants = ants, .wide = 1, .passes = 12, .whole = 1, .follow = 1, .common = 1, .weigh = 1, .limit = 0, .ports = 0, .mod = -1 };
+    return (avatar_config){ .ants = ants, .wide = 1, .again = 1, .passes = 12, .whole = 1, .follow = 1, .common = 1, .weigh = 1, .limit = 0, .ports = 0, .mod = -1 };
 }
 
 /* ---- 1. the start signal ---- */
@@ -489,6 +489,17 @@ void avatar_decode(avatar_burst *b, int block, avatar_mod m) {
     }
 }
 
+/* Stages 5 and 6 of a block */
+static void block_soft(avatar_burst *b, int block) {
+    for (int k = 0; k < AVATAR_BLOCK_SYMS; k += b->ports) {
+        const int r = AVATAR_HEAD + block * AVATAR_BLOCK_SYMS + k;
+        avatar_channel(b, r);
+        avatar_weigh(b, r);
+        avatar_equalise(b, r);
+    }
+}
+static int whole(const avatar_block *o) { return o->words && o->good == ~0ull >> (64 - o->words); }
+
 int avatar_receive(avatar_burst *b, const avatar_config *cfg, const avatar_ci16 *const *x, int n, const avatar_found *f) {
     b->cfg = *cfg;
     if (avatar_lock_on(b, x, n, f)) return -1;
@@ -504,16 +515,26 @@ int avatar_receive_locked(avatar_burst *b, const avatar_ci16 *const *x, int n) {
     for (int r = seen; r < AVATAR_SYMBOLS; r++) avatar_row(b, x, n, r), avatar_pilots(b, r), avatar_follow(b, r);
     /* A symbol's channel needs no more than the 4 symbols (two ports: 9) after it: with a DSP these run behind the rows */
     for (int block = 0; block < AVATAR_BLOCKS; block++) {
-        for (int k = 0; k < AVATAR_BLOCK_SYMS; k += b->ports) {
-            const int r = AVATAR_HEAD + block * AVATAR_BLOCK_SYMS + k;
-            avatar_channel(b, r);
-            avatar_weigh(b, r);
-            avatar_equalise(b, r);
-        }
+        avatar_block *o = &b->block[block];
+        block_soft(b, block);
         /* it is the same in all blocks, but one may have been lost to a fade */
         if (b->cfg.mod < 0 && (mod < 0 || !b->block[block - 1].good)) mod = (int)avatar_find_mod(b, NULL);
         avatar_decode(b, block, (avatar_mod)mod);
-        for (int w = 0; w < b->block[block].words; w++) good += (int)(b->block[block].good >> w & 1u);
+        if (b->cfg.wide && b->cfg.again && !whole(o)) {
+            const avatar_block first = *o;
+            const uint64_t signal = b->signal, noise = b->noise;
+            b->cfg.wide = 0;
+            block_soft(b, block);
+            if (b->cfg.mod < 0 && !first.good) mod = (int)avatar_find_mod(b, NULL);
+            avatar_decode(b, block, (avatar_mod)mod);
+            b->cfg.wide = 1;
+            b->signal = signal, b->noise = noise;
+            for (int w = 0; w < first.words && first.found == o->found; w++) {
+                if (first.good >> w & 1u) memcpy(o->data + w * AVATAR_WORD_BYTES, first.data + w * AVATAR_WORD_BYTES, AVATAR_WORD_BYTES);
+            }
+            if (first.found == o->found) o->good |= first.good, o->turned += first.turned;
+        }
+        for (int w = 0; w < o->words; w++) good += (int)(o->good >> w & 1u);
     }
     return good;
 }

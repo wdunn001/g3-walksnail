@@ -28,6 +28,7 @@ enum {
 typedef struct {
     int ants;     /* 1..AVATAR_ANTS */
     int wide;     /* 1: the channel over 9 symbols (two ports: 9 pairs), 0: over 3 (3 pairs), for a channel that changes fast */
+    int again;    /* 1: a block with wrong words is done again with the channel over 3 symbols, and what is right then is taken */
     int passes;   /* of the code words' decoder, at most */
     int whole;    /* carrier offsets tried: up to so many steps of 21.875 kHz either side, beyond the +-10.9 kHz the start signal tells */
     int follow;   /* 1: carrier and sample clock are followed through the burst */
