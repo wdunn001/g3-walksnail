@@ -25,4 +25,8 @@ run fpvos_aircraft_test
 run fpvos_rec_test
 run ar8030_ldpc_test service/ar8030_ldpc.c
 run avatar_ldpc_test -O2 service/ar8030_ldpc.c
+AVATAR="service/avatar_rx.c service/avatar_phy.c service/avatar_fft.c service/ar8030_ldpc.c"
+python3 dsp/ceva/avatar_tables.py --check
+python3 test/avatar_fft_dsp.py
+run avatar_rx_test -O2 $AVATAR test/avatar_sim.c
 echo ALL HOST TESTS OK
