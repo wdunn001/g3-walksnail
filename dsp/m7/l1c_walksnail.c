@@ -17,6 +17,8 @@
 #include "../../gen/tg_walksnail_contract.h"
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_rx_gain.h"
+#include "../../include/walk_gain.h"
+#include "../../include/walk_stream.h"
 
 #include "l1c/rfic.c"
 #include "l1c/rxdfe.c"
@@ -36,6 +38,16 @@ static uint8_t  g_agc_hold_ticks;
 static uint8_t  g_agc_quiet[4];
 
 #define FPVOS_L1C_AGC_MAX_STEP 40u /* -35 dB floor for pre-lock AGC (genuine IQ_RING power) */
+
+/* The gain control goes by the AP's windows while it has any, and by itself every 8 ms otherwise */
+#define GATE_HOLD   16u     /* 8 ms ticks without a window until then */
+#define GATE_MS     22400u  /* samples of 1 ms */
+#define GATE_AFTER  512u    /* the ring is some samples behind the timer */
+static struct {
+    uint32_t seq, at, len, n, open, hold;
+    uint32_t power[4][WALK_GAIN_LOOKS];
+    uint8_t  quiet[4];
+} g_gate;
 
 static void clear_mbox(void)
 {
@@ -66,6 +78,7 @@ static void agc_on_8ms_tick(void)
     uint32_t mask = g_mbox.ant_mask & 0x0fu;
     if (!g_agc_auto || mask == 0u) return;
     if (g_agc_hold_ticks > 0u) { g_agc_hold_ticks--; return; }
+    if (g_gate.hold > 0u) { g_gate.hold--; return; }
     uint8_t steps[4];
     uint32_t changed = 0u;
     for (unsigned a = 0u; a < 4u; a++) {
@@ -97,6 +110,59 @@ static void agc_on_8ms_tick(void)
         (void)rfic_set_gain_steps(changed, steps);
         sync_gain_mbox();
     }
+}
+
+/* Behind a window: the gain for the next one */
+static void gate_close(void)
+{
+    g_gate.open = 0u;
+    if (g_gate.n == 0u) return;
+    uint8_t steps[4];
+    uint32_t changed = 0u;
+    for (unsigned a = 0u; a < 4u; a++) {
+        steps[a] = g_gain_idx[a];
+        if (!(g_mbox.ant_mask >> a & 1u)) continue;
+        const uint32_t p = walk_gain_middle(g_gate.power[a], g_gate.n);
+        g_mbox.rx_power[a] = p;
+        steps[a] = (uint8_t)walk_gain_next(&g_gate.quiet[a], g_gain_idx[a], p, FPVOS_L1C_AGC_MAX_STEP);
+        if (steps[a] != g_gain_idx[a]) changed |= 1u << a;
+    }
+    if (changed) {
+        (void)rfic_set_gain_steps(changed, steps);
+        sync_gain_mbox();
+    }
+}
+
+/* Each pass of the main loop, `now` by the timer: the power in the window, ms by ms */
+static void gate_step(uint32_t now)
+{
+    if (!g_agc_auto || g_mbox.rate_mode != FPVOS_L1C_RATE_22M4) return;
+    if (g_gate.open) {
+        const int32_t in = walk_diff(now, g_gate.at), len = (int32_t)g_gate.len;
+        if (in > 2 * len) g_gate.open = 0u; /* it was over when it came */
+        else {
+            if (g_gate.n < WALK_GAIN_LOOKS && in >= (int32_t)(GATE_MS * (g_gate.n + 1u) + GATE_AFTER) && in <= len + (int32_t)GATE_AFTER) {
+                uint32_t p[4];
+                rxdfe_measure_power(p);
+                for (unsigned a = 0u; a < 4u; a++) g_gate.power[a][g_gate.n] = p[a];
+                g_gate.n++;
+            }
+            if (in >= len) gate_close();
+        }
+    }
+    const uint32_t seq = g_mbox.win_seq;
+    if (seq == 0u || seq == g_gate.seq) return;
+    cm7_dmb();
+    const uint32_t at = g_mbox.win_at, len = g_mbox.win_len;
+    cm7_dmb();
+    if (g_mbox.win_seq != seq) return; /* the next one is just being written */
+    if (g_gate.open) gate_close();
+    g_gate.seq  = seq;
+    g_gate.at   = at;
+    g_gate.len  = len;
+    g_gate.n    = 0u;
+    g_gate.open = at < WALK_STREAM_WRAP && len >= GATE_MS && len <= WALK_CHUNKS_MAX * WALK_CHUNK;
+    if (g_gate.open) g_gate.hold = GATE_HOLD;
 }
 
 static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, int32_t gain_arg)
@@ -389,7 +455,8 @@ int main(void)
         /* 1. Exact 1 kHz BB_TIMER_0 subframe tick once the modem timer is active. Calling bb_timer_read() every loop
          * iteration also keeps 0x52000028/2c continuously refreshed for the AP. */
         if (g_rx_timer_started) {
-            uint32_t cur_sf = (bb_timer_read() >> 20) & 0x3ffu;
+            const uint32_t bb = bb_timer_read(), cur_sf = (bb >> 20) & 0x3ffu;
+            if (g_mbox.state == FPVOS_L1C_STATE_RUNNING) gate_step(walk_timer_sample(bb));
             if (cur_sf != g_prev_sf) {
                 g_prev_sf = cur_sf;
                 if (g_mbox.state == FPVOS_L1C_STATE_RUNNING) {
@@ -398,7 +465,7 @@ int main(void)
                 /* IQ_RING is read on L1C only every 8 ms during initial pre-lock AGC, so DUMP_DMA has no
                  * SHARERAM arbiter contention once a receiver has taken the gain. */
                 if (g_agc_auto && g_mbox.state == FPVOS_L1C_STATE_RUNNING && (cur_sf & 7u) == 0u) {
-                    rxdfe_measure_power(g_mbox.rx_power);
+                    if (g_gate.hold == 0u) rxdfe_measure_power(g_mbox.rx_power);
                     agc_on_8ms_tick();
                 }
             }
