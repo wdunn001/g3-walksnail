@@ -33,6 +33,7 @@ SIM="test/avatar_sim.c service/ar8030_ldpc.c" # its encoder
 python3 dsp/ceva/avatar_tables.py --check
 python3 test/avatar_fft_dsp.py
 run avatar_rx_test -O2 $AVATAR $SIM
+run avatar_lead_test -O2 $AVATAR $SIM
 run avatar_front_test -O2 service/avatar_front.c $AVATAR
 python3 dsp/ceva/avatar_front.py some
 $CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
