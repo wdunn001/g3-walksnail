@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "avatar_ldpc.h"
 
 typedef avatar_ci16 c16;
 
@@ -56,7 +55,11 @@ int avatar_find(const avatar_ci16 *const *x, int ants, int n, int from, int to, 
     /* each step's sums, 1/64: a window's stay within 31 bits */
     avatar_ci32 (*with)[AVATAR_ANTS] = malloc((size_t)steps * sizeof *with);
     int32_t (*own)[AVATAR_ANTS] = malloc((size_t)(steps + ON) * sizeof *own);
-    if (!with || !own) abort();
+    if (!with || !own) {
+        free(with);
+        free(own);
+        return 0;
+    }
     memset(with, 0, (size_t)steps * sizeof *with);
     memset(own, 0, (size_t)(steps + ON) * sizeof *own);
     for (int a = 0; a < ants; a++) {
@@ -421,12 +424,12 @@ void avatar_equalise(avatar_burst *b, int r) {
 
 /* ---- 7. soft bits ---- */
 
-void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr[AR8030_LDPC_N]) {
+void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr[AVATAR_CODE_N]) {
     const avatar_phy *phy = avatar_phy_get();
     const int bits = avatar_mod_bits(m), limit = b->cfg.limit ? b->cfg.limit : 32767;
     /* Q15 / 3: the borders between the points, 2 / sqrt(10); 4 / sqrt(42) and half that */
     const int32_t border = m == AVATAR_QAM16 ? 6908 : 6742, inner = 3371;
-    for (int i = 0; i < AR8030_LDPC_N; i++) {
+    for (int i = 0; i < AVATAR_CODE_N; i++) {
         const avatar_at at = avatar_bit_at(m, word, i);
         int32_t v = 0;
         for (int copy = 0; copy < (m == AVATAR_BPSK2 ? 2 : 1); copy++) {
@@ -451,16 +454,15 @@ static int silent(const avatar_burst *b) {
 }
 
 avatar_mod avatar_find_mod(const avatar_burst *b, int *failing) {
-    int16_t llr[AR8030_LDPC_N];
-    uint8_t bits[AR8030_LDPC_N];
+    int16_t llr[AVATAR_CODE_N];
+    uint8_t bits[AVATAR_CODE_N];
     int best = 0, least = INT32_MAX;
     for (int m = 0; m < AVATAR_MODS; m++) {
         int sum = 0;
         for (int w = 0; w < 4; w++) {
             avatar_word_soft(b, (avatar_mod)m, w, llr);
-            avatar_ldpc_flip_soft(llr);
-            for (int i = 0; i < AR8030_LDPC_N; i++) bits[i] = llr[i] < 0;
-            sum += ar8030_ldpc_syndrome(bits, NULL, NULL);
+            for (int i = 0; i < AVATAR_CODE_N; i++) bits[i] = llr[i] < 0;
+            sum += avatar_code_failing(bits);
         }
         if (sum < least) least = sum, best = m;
     }
@@ -473,8 +475,8 @@ avatar_mod avatar_find_mod(const avatar_burst *b, int *failing) {
 void avatar_decode(avatar_burst *b, int block, avatar_mod m) {
     const avatar_phy *phy = avatar_phy_get();
     avatar_block *o = &b->block[block];
-    int16_t llr[AR8030_LDPC_N];
-    uint8_t bits[AR8030_LDPC_N];
+    int16_t llr[AVATAR_CODE_N];
+    uint8_t bits[AVATAR_CODE_N];
     int turned = 0;
     memset(o, 0, sizeof *o);
     o->found = m;
@@ -482,8 +484,10 @@ void avatar_decode(avatar_burst *b, int block, avatar_mod m) {
     if (silent(b)) return;
     for (int w = 0; w < o->words; w++) {
         avatar_word_soft(b, m, w, llr);
-        if (!avatar_ldpc_decode_word(llr, b->cfg.passes, bits, &turned)) o->good |= 1ull << w, o->turned += turned;
-        for (int i = 0; i < AR8030_LDPC_K; i++) {
+        for (int i = 0; i < AVATAR_CODE_N; i++) bits[i] = llr[i] < 0;
+        o->failing += avatar_code_failing(bits);
+        if (!avatar_code_decode(llr, b->cfg.passes, bits, &turned)) o->good |= 1ull << w, o->turned += turned;
+        for (int i = 0; i < AVATAR_CODE_K; i++) {
             o->data[w * AVATAR_WORD_BYTES + i / 8] |= (uint8_t)((bits[i] ^ avatar_scramble_bit(phy, w, i)) << (7 - i % 8));
         }
     }
@@ -518,7 +522,7 @@ int avatar_receive_locked(avatar_burst *b, const avatar_ci16 *const *x, int n) {
         avatar_block *o = &b->block[block];
         block_soft(b, block);
         /* it is the same in all blocks, but one may have been lost to a fade */
-        if (b->cfg.mod < 0 && (mod < 0 || !b->block[block - 1].good)) mod = (int)avatar_find_mod(b, NULL);
+        if (b->cfg.mod < 0 && (mod < 0 || (block > 0 && !b->block[block - 1].good))) mod = (int)avatar_find_mod(b, NULL);
         avatar_decode(b, block, (avatar_mod)mod);
         if (b->cfg.wide && b->cfg.again && !whole(o)) {
             const avatar_block first = *o;
@@ -532,7 +536,7 @@ int avatar_receive_locked(avatar_burst *b, const avatar_ci16 *const *x, int n) {
             for (int w = 0; w < first.words && first.found == o->found; w++) {
                 if (first.good >> w & 1u) memcpy(o->data + w * AVATAR_WORD_BYTES, first.data + w * AVATAR_WORD_BYTES, AVATAR_WORD_BYTES);
             }
-            if (first.found == o->found) o->good |= first.good, o->turned += first.turned;
+            if (first.found == o->found) o->good |= first.good, o->turned += first.turned, o->failing = first.failing;
         }
         for (int w = 0; w < o->words; w++) good += (int)(o->good >> w & 1u);
     }

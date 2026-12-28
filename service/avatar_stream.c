@@ -209,7 +209,8 @@ static uint8_t crc8(const uint8_t *p, size_t n) { /* polynomial 0xd5 */
     return c;
 }
 
-/* What is in the buffer: 0: not all of a frame yet, else its length; -1: that is none */
+/* What is in the buffer: 0: not all of a frame yet, else its length; -1: that is none. A frame has at most AVATAR_MSP_MAX + 9 bytes, the buffer's size: with a
+ * longer length it is none, which shows at its 8th byte */
 static int msp_length(const uint8_t *b, size_t n) {
     if (b[0] != '$' || (n > 1 && b[1] != 'X' && b[1] != 'M') || (n > 2 && b[2] != '>' && b[2] != '<')) return -1;
     if (n < 3) return 0;
@@ -222,6 +223,8 @@ static int msp_length(const uint8_t *b, size_t n) {
 int avatar_osd_push(avatar_osd *o, const uint8_t *p, size_t n) {
     int shown = 0;
     for (size_t k = 0; k < n; k++) {
+        /* msp_length() ends a frame before the buffer does (test_osd_room); this holds should that ever change */
+        if (o->len == sizeof o->buf) o->len = 0, o->bad++;
         o->buf[o->len++] = p[k];
         while (o->len) {
             const int all = msp_length(o->buf, o->len);

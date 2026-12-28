@@ -64,6 +64,7 @@ typedef struct {
     int      found;       /* an avatar_mod */
     uint64_t good;        /* bit w: all checks of code word w hold */
     int      words;
+    int      failing;     /* checks that fail in all its words before anything is corrected, and */
     int      turned;      /* bits the decoder changed in the words that are right. 0 on a clean signal, or a rule of ours is wrong */
     uint8_t  data[AVATAR_BLOCK_BYTES_MAX]; /* 144 bytes a word, the scrambler taken off */
 } avatar_block;
@@ -101,7 +102,7 @@ void avatar_channel(avatar_burst *b, int r);                                    
 void avatar_weigh(avatar_burst *b, int r);                                      /*    b->weight by what is left of the pilots of symbol r */
 void avatar_equalise(avatar_burst *b, int r);                                   /* 6. symbol r (r and r + 1) to b->soft and b->gain */
 /* 7. A code word's soft values, > 0: a 0. As sent: the parity half is not turned over */
-void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr[AR8030_LDPC_N]);
+void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr[AVATAR_CODE_N]);
 avatar_mod avatar_find_mod(const avatar_burst *b, int *failing); /* the one whose words fail the fewest checks, of 4 words' 4608 */
 void avatar_decode(avatar_burst *b, int block, avatar_mod m);    /* 8. b->soft to b->block[block] */
 

@@ -59,6 +59,7 @@ static void test_clean(void) {
         /* 8: all checks hold before anything is corrected. With the odd block row put one off, the data still comes out right, but only after the decoder has
          * changed 96 right parity bits of each word, for which it needs signal */
         assert(g_turned == 0);
+        for (int k = 0; k < AVATAR_BLOCKS; k++) assert(g_b.block[k].failing == 0);
         for (int w = 0; w < avatar_mod_words((avatar_mod)mod); w++) {
             int16_t llr[AR8030_LDPC_N];
             uint8_t bits[AR8030_LDPC_N], odd[AR8030_LDPC_CHECKS] = { 0 };
@@ -73,6 +74,7 @@ static void test_clean(void) {
             memset(odd + (AVATAR_LDPC_INVERTED_ROW - 1) * AR8030_LDPC_Z, 1, AR8030_LDPC_Z);
             int turned = 0;
             uint8_t out[AR8030_LDPC_N];
+            /* (at 16QAM and 64QAM the weaker bits make it change others too, or give up) */
             if (avatar_mod_bits((avatar_mod)mod) <= 2) assert(!ar8030_ldpc_decode_word(llr, odd, 25, out, &turned) && !memcmp(out, bits, AR8030_LDPC_K) && turned == AR8030_LDPC_Z);
         }
     }

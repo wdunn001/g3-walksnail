@@ -10,6 +10,7 @@
 #include <complex.h>
 #include <stdint.h>
 
+#include "ar8030_phy.h"
 #include "avatar_rx.h"
 
 typedef double complex cpx;

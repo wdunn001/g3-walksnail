@@ -1,6 +1,5 @@
 /*
- * walk_receiver_null.c — the radio's receiver while there is no Avatar receiver: it takes nothing and says nothing.
- * The Avatar receiver takes this file's place in mod.json.
+ * walk_receiver_null.c — a receiver that takes nothing and says nothing, for tests. mod.json has service/avatar_receiver.c in its place.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

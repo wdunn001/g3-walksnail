@@ -1,6 +1,6 @@
 # Architecture
 
-The shell of a Walksnail Avatar receive mod, made from the fpvOS mod. It decodes nothing from the air yet. The receiver written for it runs on a host only: `docs/avatar-rx.md`.
+The shell of a Walksnail Avatar receive mod, made from the fpvOS mod. It decodes nothing from the air yet. Its receiver is built in, but gets no samples: `docs/avatar-rx.md`.
 
 ## Parts
 
@@ -19,7 +19,8 @@ UI        preload/, channels.c         Select Aircraft row, OSD, recording, chan
 
 ## Missing for a receiver
 
-- `service/walk_receiver_null.c` is what `join` uses: it asks for 22.4 MS/s on four antennas and takes nothing.
+- `service/avatar_receiver.c` is what `join` opens: it wants 22.4 MS/s on up to four antennas. Nothing calls its `push_iq` yet. It is the
+  reference in plain C; whether the goggles' CPU could keep up with it was not measured, and the DSP is to do most of its work.
 - No transport of IQ samples or DSP results at 22.4 MS/s from the radio to Linux. The L1C's interrupt-driven
   publisher of upstream only fits blocks of 15.36 MS/s and was removed.
 - No CEVA DSP image. The toolchain stays in `dsp/ceva/sdk/`.

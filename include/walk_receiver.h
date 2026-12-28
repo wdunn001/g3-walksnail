@@ -5,8 +5,8 @@
  * what was captured (IQ) or what the DSP made of it, and hands back HEVC access units, OSD screens and telemetry.
  * There is nothing here to transmit with, and there must not be: see docs/architecture.md.
  *
- * service/walk_receiver_null.c stands in until there is an Avatar receiver; service/walk_receiver_file.c plays a
- * recorded HEVC file through the same path.
+ * service/avatar_receiver.c is the Avatar's, service/walk_receiver_file.c plays a recorded HEVC file through the same path, and
+ * service/walk_receiver_null.c takes nothing, for tests.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

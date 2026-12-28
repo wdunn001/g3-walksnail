@@ -49,10 +49,8 @@ static void make(avatar_phy *t) {
     for (int r = 0; r < AVATAR_SYMBOLS; r++) {
         for (int i = 0; i < AVATAR_TONES; i++) t->sign[r][i] = a[(1758 + r % 32 - avatar_carrier(i) + PERIOD) % PERIOD] ? -1 : 1;
     }
-    /* ar8030_ldpc.c's list k_in_third, read off its map for two words, where place p has entry p mod 768 */
-    uint16_t at[2 * AR8030_LDPC_N], list[768];
-    ar8030_interleaver(0, at);
-    for (int c = 0; c < 2 * AR8030_LDPC_N; c++) list[at[c] % 768] = (uint16_t)(c % 768);
+    uint16_t list[AVATAR_CODE_THIRD];
+    avatar_code_order(list);
     for (int i = 0; i < 768; i++) t->order[i] = list[(383 + 239 * i) % 768];
     for (int n = 0; n < 32767; n++) t->scramble[n] = n < 15 ? 1 : t->scramble[n - 14] ^ t->scramble[n - 15];
 }
@@ -66,7 +64,7 @@ const avatar_phy *avatar_phy_get(void) {
 }
 
 avatar_at avatar_bit_at(avatar_mod m, int word, int i) {
-    const int u = AR8030_LDPC_N * word + i;
+    const int u = AVATAR_CODE_N * word + i;
     if (m == AVATAR_BPSK2) {
         const int n = (int)(2593ll * u % 9216);
         return (avatar_at){ (uint16_t)(n / 768 * AVATAR_DATA + 767 - n % 768), 0 };

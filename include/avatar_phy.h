@@ -1,6 +1,6 @@
 /*
  * avatar_phy.h: the Walksnail Avatar 20 MHz video burst, its numbers and its orders. Written from docs/avatar/PROTOCOL.md (sections are given),
- * and from service/ar8030_ldpc.c for the bit order within a code word and the code.
+ * with the code and the bit order within a code word of avatar_code.h.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-#include "ar8030_phy.h"
+#include "avatar_code.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,7 +28,7 @@ enum {
     AVATAR_BODY = AVATAR_SYMBOLS * AVATAR_SYM,
     AVATAR_BURST = AVATAR_START + AVATAR_BODY, /* 119,296 samples */
     AVATAR_WORDS_MAX = 48,                   /* code words of a block at 64QAM */
-    AVATAR_WORD_BYTES = AR8030_LDPC_K / 8,   /* 144 */
+    AVATAR_WORD_BYTES = AVATAR_CODE_K / 8,   /* 144 */
     AVATAR_BLOCK_BYTES_MAX = AVATAR_WORDS_MAX * AVATAR_WORD_BYTES,
     AVATAR_GRID = 576                        /* the carriers K = 3 j - 862 that are pilots in some symbol */
 };
@@ -55,7 +55,7 @@ typedef struct {
     uint16_t data_place[2][3][AVATAR_DATA];
     int8_t   pilot_sign[2][AVATAR_SYMBOLS][AVATAR_PILOTS];   /* +-1 (4.2) */
     int8_t   sign[AVATAR_SYMBOLS][AVATAR_TONES];             /* what a data tone was multiplied by (5) */
-    uint16_t order[AR8030_LDPC_K / 3 * 2];                   /* O (7): code bit of transmitted bit i, in its third */
+    uint16_t order[AVATAR_CODE_K / 3 * 2];                   /* O (7): code bit of transmitted bit i, in its third */
     uint8_t  scramble[32767];                                /* S (9) */
 } avatar_phy;
 
@@ -67,7 +67,7 @@ typedef struct { uint16_t tone; uint8_t bit; } avatar_at;
 avatar_at avatar_bit_at(avatar_mod m, int word, int i);
 
 /* The scrambler's bit on data bit `bit` of a block's word (9) */
-static inline uint8_t avatar_scramble_bit(const avatar_phy *p, int word, int bit) { return p->scramble[(5097 + AR8030_LDPC_K * word + bit) % 32767]; }
+static inline uint8_t avatar_scramble_bit(const avatar_phy *p, int word, int bit) { return p->scramble[(5097 + AVATAR_CODE_K * word + bit) % 32767]; }
 
 #ifdef __cplusplus
 }

@@ -63,7 +63,7 @@ int cmd_join(int argc, char **argv) {
         void *rx = ops->open(&sink);
         if (!rx) code = FPVOS_END_RADIO;
         printf("join: CH %d, %d MHz, receiver: %s\n", channel, FPVOS_CH[row].mhz, ops->name);
-        if (session) fpvos_session_status("amber", "Listening", "No Avatar receiver yet", "No receiver", -1);
+        if (session) fpvos_session_status("amber", "Listening", "No samples from the radio yet", "No samples", -1);
         for (int deaf = 0, n = 0; rx && !g_stop; n++) {
             struct fpvos_l1c_mbox mb;
             _Static_assert(sizeof mb <= 4096u, "one read");

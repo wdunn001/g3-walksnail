@@ -230,6 +230,32 @@ static void test_osd(void) {
     }
 }
 
+/* No bytes fill the buffer: a frame is whole, or none, before that */
+static void test_osd_room(void) {
+    static struct { avatar_osd o; uint8_t after[64]; } g;
+    static uint8_t body[AVATAR_MSP_MAX], frame[AVATAR_MSP_MAX + 9];
+    size_t most = 0;
+    memset(g.after, 0x77, sizeof g.after);
+    for (int n = 0; n < 420; n++) {
+        const int size = n < 300 ? n : n < 320 ? AVATAR_MSP_MAX - 10 + n - 300 : 5000 + 600 * (n - 320) + n % 7;
+        /* a frame that says `size`, and never ends */
+        avatar_osd_init(&g.o);
+        const uint8_t v2[8] = { '$', 'X', '>', 0, 182, 0, (uint8_t)size, (uint8_t)(size >> 8) }, v1[5] = { '$', 'M', '>', (uint8_t)size, 182 };
+        for (int k = 0; k < 9000; k++) {
+            const uint8_t b = size % 2 ? (k < 8 ? v2[k] : 0) : k < 5 && size < 256 ? v1[k] : k < 8 ? v2[k] : (uint8_t)'$';
+            (void)avatar_osd_push(&g.o, &b, 1);
+            assert(g.o.len < sizeof g.o.buf);
+            most = g.o.len > most ? g.o.len : most;
+        }
+    }
+    assert(most == AVATAR_MSP_MAX + 8);
+    /* the longest there is */
+    avatar_osd_init(&g.o);
+    body[0] = 53;
+    assert(avatar_osd_push(&g.o, frame, msp2(frame, body, sizeof body)) == 1 && g.o.len == 0);
+    for (size_t k = 0; k < sizeof g.after; k++) assert(g.after[k] == 0x77);
+}
+
 static void test_user(void) {
     walk_sink k = sink();
     static avatar_stream s;
@@ -358,6 +384,7 @@ int main(int argc, char **argv) {
     test_video();
     test_video_loss();
     test_osd();
+    test_osd_room();
     test_user();
     static uint8_t v[1 << 20];
     size_t n = 0;

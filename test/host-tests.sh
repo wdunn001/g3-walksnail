@@ -25,10 +25,12 @@ run fpvos_aircraft_test
 run fpvos_rec_test
 run ar8030_ldpc_test service/ar8030_ldpc.c
 run avatar_ldpc_test -O2 service/ar8030_ldpc.c
-AVATAR="service/avatar_rx.c service/avatar_phy.c service/avatar_fft.c service/ar8030_ldpc.c"
+run avatar_code_test -O2 service/avatar_code.c service/ar8030_ldpc.c
+AVATAR="service/avatar_rx.c service/avatar_phy.c service/avatar_fft.c service/avatar_code.c"
+SIM="test/avatar_sim.c service/ar8030_ldpc.c" # its encoder
 python3 dsp/ceva/avatar_tables.py --check
 python3 test/avatar_fft_dsp.py
-run avatar_rx_test -O2 $AVATAR test/avatar_sim.c
+run avatar_rx_test -O2 $AVATAR $SIM
 $CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}'
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 7000 \
@@ -36,8 +38,19 @@ python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --sn
 # one block without a start signal: nothing in it tells the carrier
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 0 ref_qpsk ref_16qam ref_64qam
 python3 test/avatar_clean_test.py /tmp/avatar_iq_file
-$CC -O2 -fsanitize=undefined service/avatar_stream.c test/avatar_stream_test.c -o /tmp/avatar_stream_test
-timeout 120 /tmp/avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
-$CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c test/avatar_sim.c test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
+# What comes off the air, under ASan and UBSan. GCC 12's ASan dies before main() now and then when the kernel spreads addresses wide, with no report: only then again
+asan() {
+    n=$1; shift
+    $CC -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all service/avatar_stream.c test/$n.c -o /tmp/$n
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if timeout 300 /tmp/$n "$@" >/tmp/$n.log 2>&1; then cat /tmp/$n.log; return 0; fi
+        if ! head -1 /tmp/$n.log | grep -q "^AddressSanitizer:DEADLYSIGNAL" || grep -q "ERROR: \|runtime error\|ssert" /tmp/$n.log; then break; fi
+    done
+    tail -40 /tmp/$n.log
+    return 1
+}
+asan avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
+asan avatar_stream_fuzz 300
+$CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c $SIM test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 echo ALL HOST TESTS OK

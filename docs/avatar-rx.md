@@ -6,6 +6,7 @@ operations the CEVA-XC has (`include/avatar_fx.h`). It was written from `docs/av
 
 ```text
 include/avatar_phy.h      service/avatar_phy.c       numbers, sequences, orders of the burst
+include/avatar_code.h     service/avatar_code.c      the code's decoder and bit order
 include/avatar_fx.h       service/avatar_fft.c       products, angles, the transform
 include/avatar_tables.h   dsp/ceva/avatar_tables.py  circle and channel filter (generated, committed)
 include/avatar_rx.h       service/avatar_rx.c        stages 1 to 8
@@ -42,7 +43,7 @@ and a flat channel.
 | Weights | `avatar_weigh` | `weight` | Q15, 32768 is 1: least pilot error of all antennas by this one's |
 | 6. Equalise | `avatar_equalise` | `soft`, `gain` | `y conj(h) >> 15`, clipped sum over antennas. `gain` is 3 times what a point of size 1 has in `soft`; it is not divided out |
 | 7. Soft bits | `avatar_word_soft` | 2304 values of 16 bits | On the scale of `soft`. Above 0 means bit 0. Borders between points are `gain` times Q15/3 constants: 6908 at 16QAM, 6742 and 3371 at 64QAM. As sent: the parity half is not turned over |
-| 8. Code words | `avatar_decode` | 144 bytes a word, a bit each: all checks hold | Layered min-sum times 7/8, at most 12 passes (`ar8030_ldpc.c` through `avatar_ldpc.h`), then the scrambler |
+| 8. Code words | `avatar_decode` | 144 bytes a word, a bit each: all checks hold | Layered min-sum times 7/8, at most 12 passes (`avatar_code.c`), then the scrambler |
 | 9. Stream | `avatar_stream_block` | access units, OSD screens, status | bytes |
 
 The modulation is not read from the header, whose code is not known. The receiver tries all five on the first block's soft values
@@ -65,18 +66,28 @@ and takes the one with the fewest failing checks (`avatar_find_mod`), and again 
 * `docs/avatar/check_decoder.py` with `test/avatar_iq_file.c`: all 17 vectors, 63 blocks, are read with the stored content, also at 17 dB. 8 vectors were made by the
   reference project's own generators, the others by the model that belongs to the protocol document. All are calculated; none was received on air.
   `ref_qpsk`, `ref_16qam` and `ref_64qam` hold one block without a start signal, so stages 1 and 2 are left out for them.
-* `test/avatar_clean_test.py`: on those signals all checks hold before anything is corrected. `ref_64qam` has an echo and one block only; there 224 of 55,296 bits are corrected.
-  `test/avatar_rx_test.c` also shows the opposite: with the odd block row one place off, the data comes out right, but 96 right bits a word get changed.
+* `test/avatar_clean_test.py`: on all 17 vectors, at every modulation, no check of any code word fails before correction, and no bit is corrected. The samples go in at
+  16 bits there. Rounded to 12 bits as a converter would, one bit of the 442,368 in `64qam_1port` falls over its border.
+  `test/avatar_rx_test.c` asks the same of bursts of its own at every modulation, and shows the opposite at BPSK and QPSK: with the odd block row one place off, the
+  data comes out right, but 96 right bits a word get changed.
+* `test/avatar_code_test.c`: the decoder in `service/avatar_code.c` gives the same bits, checks and changes as `service/ar8030_ldpc.c` behind `include/avatar_ldpc.h`, over 3000 words.
 * `test/avatar_rx_test.c`: bursts of an independent sender (`test/avatar_sim.c`) in all modulations, one and two ports, one to four antennas, with
-  offsets, echo, DC, phase noise, weak and loud input. ASan and UBSan find nothing.
-* `test/avatar_stream_test.c`: order, repeats, losses, damage, garbage. `test/avatar_receiver_test.c`: an H.265 file through radio path and receiver comes out with the same bytes.
+  offsets, echo, DC, phase noise, weak and loud input.
+* `test/avatar_stream_test.c`: order, repeats, losses, damage, garbage. `test/avatar_stream_fuzz.c`: right and wrong MSP frames, messages, NAL units and
+  headers in random mixtures. Both run under ASan and UBSan. `test/avatar_receiver_test.c`: an H.265 file through radio path and receiver comes out with the same bytes.
 
 What no test here can show: that a real VTX sends what the protocol document says, and how the goggles' front end behaves.
 
 ## Sensitivity
 
-SNR of a carrier at one antenna at which 1 code word in 100 is lost, by `test/avatar_sens.c` with 24 bursts a point. Points are 0.25 dB
-apart, with a straight line between them. All receivers of a table get the same samples. Differences below 0.05 dB mean nothing.
+**These tables are not checked by any test.** They were made by hand with `test/avatar_sens.c`, which `test/host-tests.sh` does not run because it takes some half an hour on four cores. To make
+them again: `avatar_sens 24`.
+
+They show the SNR of a carrier at one antenna at which 1 code word in 100 is lost. Each point has 24 bursts, which are 1536 code words at QPSK, 3072 at 16QAM and 4608 at 64QAM,
+so at QPSK the 1% are some 15 words. Points are 0.25 dB apart, with a straight line between them. All receivers of a table get the same samples, so their differences are
+better known than the values themselves. Differences below 0.05 dB mean nothing. With echoes the 24 random phases are few, and the values are rougher.
+
+The floating-point receiver they are compared with is our own (`test/avatar_sim.c`), as are sender and radio path. There is no outside figure to compare with.
 
 ### What each simplification costs
 
@@ -157,5 +168,4 @@ channel, and needs 3.60 dB in place of 4.39 (moving 1000 Hz, QPSK), 14.37 dB in 
   goggles know when a burst is due, so a place could be predicted. That is not written. With several antennas it is unlikely.
 * The follower and the layout test take all antennas alike. With one antenna much noisier than the other the clock estimate gets rough (tens of ppm).
 * The receiver works on whole bursts in memory. Stages 3 to 8 could run symbol by symbol, 4 symbols behind (two ports: 9).
-* `walk_receiver_radio()` in `service/avatar_receiver.c` is not in `mod.json` yet: `test/walk_notx_test.py` refuses the name `ar8030`, which the LDPC decoder
-  has. That decoder does not transmit, but its file also has an encoder. No transport brings samples at 22.4 MS/s to Linux either (`docs/architecture.md`).
+* `walk_receiver_radio()` is in the build (`mod.json`) and `join` opens it, but nothing brings it samples (`docs/architecture.md`). Its speed on the goggles was not measured.
