@@ -222,26 +222,30 @@ void avatar_lock_at(avatar_burst *b, const avatar_ci16 *const *x, int n, int sta
 
 /* ---- 3. a symbol's tones ---- */
 
-void avatar_row(avatar_burst *b, const avatar_ci16 *const *x, int n, int r) {
-    enum { N = AVATAR_FFT };
+void avatar_row_next(avatar_burst *b, int r, avatar_row_plan *p) {
     const int window = b->lock.start + AVATAR_START + AVATAR_CP - AVATAR_EARLY + r * AVATAR_SYM + (b->late >> 16);
     if (r) b->phase += (uint32_t)b->step * (uint32_t)(window - b->window);
-    b->window = window;
-    avatar_turns carrier, delay;
-    avatar_turns_make(&carrier, b->phase, (uint32_t)b->step, N);
+    p->window = b->window = window;
+    avatar_turns_make(&p->carrier, b->phase, (uint32_t)b->step, AVATAR_FFT);
     /* e^(-j 2 pi K D / 2048), counted from K = -864 */
     const uint32_t tone = (uint32_t)-(((AVATAR_CENTRE << 16) + (b->late & 0xffff)) * 32);
-    avatar_turns_make(&delay, tone * (uint32_t)-864, tone, AVATAR_TONES + 1);
+    avatar_turns_make(&p->delay, tone * (uint32_t)-864, tone, AVATAR_TONES + 1);
+    b->late += b->rate >> 8;
+}
+
+void avatar_row(avatar_burst *b, const avatar_ci16 *const *x, int n, int r) {
+    enum { N = AVATAR_FFT };
+    avatar_row_plan p;
+    avatar_row_next(b, r, &p);
     c16 v[N], bins[N];
     for (int a = 0; a < b->cfg.ants; a++) {
-        for (int k = 0; k < N; k++) v[k] = avatar_mulc(sample(&b->lock, x[a], a, n, window + k), avatar_turns_at(&carrier, k));
+        for (int k = 0; k < N; k++) v[k] = avatar_mulc(sample(&b->lock, x[a], a, n, p.window + k), avatar_turns_at(&p.carrier, k));
         avatar_fft(v, bins, N);
         for (int i = 0; i < AVATAR_TONES; i++) {
             const int k = avatar_carrier(i);
-            b->row[a][r][i] = avatar_mulc(bins[k & (N - 1)], avatar_turns_at(&delay, k + 864));
+            b->row[a][r][i] = avatar_mulc(bins[k & (N - 1)], avatar_turns_at(&p.delay, k + 864));
         }
     }
-    b->late += b->rate >> 8;
 }
 
 static c16 signed_by(c16 v, int s) { return s > 0 ? v : (c16){ avatar_wrap(-v.i), avatar_wrap(-v.q) }; }
@@ -281,21 +285,33 @@ void avatar_pilots(avatar_burst *b, int r) {
     }
 }
 
-void avatar_follow(avatar_burst *b, int r) {
-    const int lag = 3 * b->ports, slow = b->ports == 2 ? 4 : 3; /* 1/8 or 1/16 of what is seen */
-    if (r < lag || !b->cfg.follow) return;
-    avatar_ci32 half[2] = { { 0, 0 }, { 0, 0 } };
+int avatar_follow_lag(const avatar_burst *b) { return 3 * b->ports; }
+
+void avatar_follow_sums(const avatar_burst *b, int r, avatar_ci32 half[2]) {
+    const int lag = avatar_follow_lag(b);
+    memset(half, 0, 2 * sizeof *half);
     for (int a = 0; a < b->cfg.ants; a++) {
         for (int m = 0; m < AVATAR_PILOTS; m++) {
             const c16 v = avatar_mulc(times8(b->pilot[a][r][m]), times8(b->pilot[a][r - lag][m]));
             half[m >= AVATAR_PILOTS / 2].i += v.i, half[m >= AVATAR_PILOTS / 2].q += v.q;
         }
     }
+}
+
+void avatar_follow_by(avatar_burst *b, const avatar_ci32 half[2]) {
+    const int lag = avatar_follow_lag(b), slow = b->ports == 2 ? 4 : 3; /* 1/8 or 1/16 of what is seen */
     const int32_t turned = (int32_t)avatar_angle((int64_t)half[0].i + half[1].i, (int64_t)half[0].q + half[1].q);
     const int32_t tilt = (int32_t)(avatar_angle(half[1].i, half[1].q) - avatar_angle(half[0].i, half[0].q));
     b->step += turned / (lag * AVATAR_SYM * (1 << slow));
     /* the halves are 864 carriers apart: later by d samples tilts them by -864 d / 2048 circles. In 2^-24 samples a symbol */
     b->rate -= (int32_t)((int64_t)tilt * 2048 / (864 * 256 * lag * (1 << slow)));
+}
+
+void avatar_follow(avatar_burst *b, int r) {
+    avatar_ci32 half[2];
+    if (r < avatar_follow_lag(b) || !b->cfg.follow) return;
+    avatar_follow_sums(b, r, half);
+    avatar_follow_by(b, half);
 }
 
 /* ---- 5. the channel ---- */
@@ -372,9 +388,8 @@ void avatar_weigh(avatar_burst *b, int r) {
 /* ---- 6. equalise ---- */
 
 /* How symbol r as a whole is turned from the channel */
-static c16 common_phase(const avatar_burst *b, int r) {
+avatar_ci32 avatar_phase_sum(const avatar_burst *b, int r) {
     avatar_ci32 sum = { 0, 0 };
-    if (!b->cfg.common) return (c16){ 32767, 0 };
     for (int a = 0; a < b->cfg.ants; a++) {
         const c16 w = { (int16_t)(b->weight[a] > 32767 ? 32767 : b->weight[a]), 0 };
         for (int m = 0; m < AVATAR_PILOTS; m++) {
@@ -382,6 +397,11 @@ static c16 common_phase(const avatar_burst *b, int r) {
             sum.i += v.i, sum.q += v.q;
         }
     }
+    return sum;
+}
+static c16 common_phase(const avatar_burst *b, int r) {
+    if (!b->cfg.common) return (c16){ 32767, 0 };
+    const avatar_ci32 sum = avatar_phase_sum(b, r);
     return avatar_unit(avatar_angle(sum.i, sum.q));
 }
 
