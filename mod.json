@@ -8,8 +8,8 @@
   "id": "walksnail",
   "name": "Walksnail Avatar",
   "version": "0.0.1",
-  "summary": "Shell of a Walksnail Avatar receive mod. Receive only; its Avatar receiver gets no samples from the radio yet.",
-  "description": "Experimental. The radio loader, stock restore, session, video plane and OSD of the fpvOS mod, and a Walksnail Avatar receiver tested on calculated signals only. Nothing brings it samples from the radio yet, so this build decodes nothing from the air. It has nothing to transmit with.",
+  "summary": "Walksnail Avatar receive mod in the making. Receive only. Records radio samples; its receiver is too slow for live video.",
+  "description": "Experimental. The radio loader, stock restore, session, video plane and OSD of the fpvOS mod, and a Walksnail Avatar receiver tested on calculated signals only. Samples go from the radio to the receiver or to a file, which was tested against a model of the radio and not on goggles. The receiver is too slow for live video on the goggles' CPU. It has nothing to transmit with.",
   "authors": [
     {
       "name": "Benedikt Kleiner",
@@ -37,6 +37,7 @@
     "shows a receiver's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "keeps the goggles awake during a session",
     "shows HEVC video at 1280x720 or 1920x1080 on the goggles' video plane",
+    "on command, records the radio's received samples to a file",
     "adds a Walksnail page with a channel list to the tinkerglass console and a status row on Home"
   ],
   "build": {
@@ -77,6 +78,10 @@
           "service/fpvos_view.c",
           "service/walk_join.c",
           "service/walk_pipeline.c",
+          "service/walk_feed.c",
+          "service/walk_link.c",
+          "service/walk_record.c",
+          "service/walk_track.c",
           "service/avatar_receiver.c",
           "service/avatar_stream.c",
           "service/avatar_rx.c",
