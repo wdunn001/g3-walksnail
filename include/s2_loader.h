@@ -21,6 +21,8 @@ typedef struct {
     size_t         ap_len;
     const uint8_t *l1c;               /* L1C M7 firmware @ 0x71000000 */
     size_t         l1c_len;
+    /* For the DSP, to where avatar_dsp_stage.h says. boot NULL: none; the radio works without */
+    const uint8_t *dsp_boot, *dsp_image, *dsp_tables;
 } s2_load_plan;
 
 typedef struct {

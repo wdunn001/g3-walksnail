@@ -132,7 +132,7 @@ walk_feed *walk_feed_open(const walk_port *port, const walk_plan *plan, unsigned
     f->full = calloc(f->n, sizeof *f->full);
     int ok = walk_plan_ok(plan) && f->w && f->idle && f->full;
     /* a window has the most room any plan of this format needs */
-    const size_t room = ok ? (size_t)WALK_WINDOW_SAMPLES * walk_sample_bytes(plan->format) : 0u;
+    const size_t room = ok ? (size_t)WALK_WINDOW_SAMPLES * walk_sample_bytes(plan->format) + WALK_BLOCKS_MAX : 0u;
     for (unsigned i = 0; ok && i < f->n; i++) {
         f->w[i].data = malloc(room);
         f->w[i].room = room;
