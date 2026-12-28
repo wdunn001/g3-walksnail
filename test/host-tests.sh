@@ -53,4 +53,6 @@ asan avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
 asan avatar_stream_fuzz 300
 $CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c $SIM test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
+# IQ recorder library and its PC reader
+bash test/lane-iqrecorder.sh
 echo ALL HOST TESTS OK
