@@ -36,6 +36,7 @@ run avatar_rx_test -O2 $AVATAR $SIM
 run avatar_lead_test -O2 $AVATAR $SIM
 run avatar_front_test -O2 service/avatar_front.c $AVATAR
 python3 dsp/ceva/avatar_front.py some
+python3 dsp/ceva/build_avatar_dsp.py --check some
 $CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}'
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 7000 \

@@ -56,7 +56,7 @@ RATE = 832                                  # packets a microsecond
 BURST = 4096 + SYMBOLS * SYMBOL              # samples, with the start signal
 BURST_US, SYMBOL_US = 7163.055, SYMBOL / 22.4
 # The SDK's transform with the first stage halving too: test/avatar_fft_dsp.py, avatar_fft()
-SPEC = dataclasses.replace(kern.FFT_SPECS[-1], s1=(False, True, *kern.FFT_SPECS[-1].s1[2:]))
+SPEC, SPEC_1024 = (dataclasses.replace(s, s1=(False, True, *s.s1[2:])) for s in (kern.FFT_SPECS[-1], kern.FFT_SPECS[-2]))
 
 
 class Memory:
@@ -77,7 +77,7 @@ class Memory:
         self.comb = [keep("COMB9", 4 * (ROW + 32)), keep("COMB18", 4 * (ROW + 32))]
         self.tap = keep("TAP", 4 * 48 * TAPS)
         self.low, self.high = keep("LOW", 64 * LOW * EDGE_TAPS), keep("HIGH", 64 * HIGH * EDGE_TAPS)
-        self.fft_tables = kern.build_fft_tables(base_dmem=(self.at + 63) & ~63, specs=(SPEC,))
+        self.fft_tables = kern.build_fft_tables(base_dmem=(self.at + 63) & ~63, specs=(SPEC, SPEC_1024))
         assert keep("FFT_TABLES", len(self.fft_tables.blob)) == self.fft_tables.base_dmem
         self.kind_at = keep("KIND_AT", 4 * N)
         self.code = ldpc.base_matrices()[avatar_ldpc.CODE]
@@ -86,6 +86,7 @@ class Memory:
         self.tables = {avatar_ldpc.CODE: self.decode}
         self.h = [keep(f"CHANNEL_{i}", 2 * RB) for i in range(2)]       # one is made while the other is used
         self.none = keep("NO_CHANNEL", RB)
+        self.start_signs, self.start_tones = keep("START_SIGNS", 4096), keep("START_TONES", 4096)       # by bin: all ones where it is -1; where there is one
         begin = self.at = (self.at + 63) & ~63
         self.place = ldpc.Place(begin, begin + 24 * ldpc.COL)
         self.code_blob = struct.pack(f"<{size // 4}I", *ldpc.tables(self.code, begin)[0])
@@ -109,6 +110,11 @@ class Memory:
         self.v = [sym(f"V{i}", RB) for i in range(3)]
         self.at = max(self.at, pair_end)
         self.rows = self.take("rows", "ROWS", RING * RB, 64)
+        # In the place of others: a symbol's samples of all antennas as the ring has them, where the channel's use of it is over; and the start signal's sum and
+        # its three impulse responses, where the rows of the burst before were
+        self.window = self.z
+        assert self.window + 16400 <= self.v[0]
+        self.sum, self.one, *self.cir = (self.rows + 4096 * i for i in range(5))
         self.planes = [self.take("planes", f"KIND_{i}", HALF * RB, 64) for i in range(3)]
         assert self.at <= self.TOP, hex(self.at)
 
@@ -587,16 +593,24 @@ def emit_sub_turns(a: ca.CevaAsm) -> None:
     a.nop(2)
 
 
-def fourstep(a: ca.CevaAsm) -> None:
+def fourstep(a: ca.CevaAsm, spec: kern.FftSpec = SPEC) -> None:
     call = a.call_label
     a.call_label = lambda name: call({"sub_r4_stage0_v2_nosc": "sub_r4_stage0_v2_div2"}.get(name, name))
     try:
-        kern.emit_fourstep_fft_body(a, SPEC, M.fft_tables, M.fft_arg, M.fft_out, M.fft_scr)
+        kern.emit_fourstep_fft_body(a, spec, M.fft_tables, M.fft_arg, M.fft_out, M.fft_scr)
     finally:
         a.call_label = call
 
 
-def emit_row(a: ca.CevaAsm) -> None:
+def fft_cells(a: ca.CevaAsm, x: int, y: int) -> None:
+    for v, cell in ((x, M.fft_arg), (y, M.fft_out), (M.scratch, M.fft_scr)):
+        a.mov32_d(v, 2)
+        a.nop(5)
+        store(a, 2, cell)
+
+
+def emit_row(a: ca.CevaAsm, turned=None) -> None:
+    """`turned`: what goes between the samples' turns and the transform (build_avatar_dsp.py: the way to the start signal's job)"""
     a.label("row")
     said_vectors(a, "SIZE", *SIZE)
     load(a, job("SHIFT"), 3)
@@ -618,11 +632,10 @@ def emit_row(a: ca.CevaAsm) -> None:
     a.nop(3)
     pointers(a, M.samples, M.turns, M.samples)
     loop(a, "turned", FFT // 16, "turned_end")
+    if turned:
+        turned()
     a.label("fft")
-    for v, cell in ((M.samples, M.fft_arg), (M.bins, M.fft_out), (M.scratch, M.fft_scr)):
-        a.mov32_d(v, 2)
-        a.nop(5)
-        store(a, 2, cell)
+    fft_cells(a, M.samples, M.bins)
     fourstep(a)
     a.label("tones")
     a.mov32_r(M.delay, 5)
@@ -922,6 +935,23 @@ def emit_pair(a: ca.CevaAsm) -> None:
 PMEM = 0x1000
 
 
+def emit_subs(a: ca.CevaAsm) -> None:
+    emit_sub_across(a)
+    emit_sub_turns(a)
+    wk.emit_sub_gather(a, "gather", M.planes[0])
+    ldpc.emit_check(a, "check", M.code, M.place)
+    ldpc.emit_pass(a, "pass", M.place)
+    kern.emit_sub_transpose_vtrans(a)
+    kern.emit_sub_r4_stage0_v2(a, True, "sub_r4_stage0_v2_div2")
+    kern.emit_sub_r4_stage2_v2(a, False, "sub_r4_stage2_v2_div2")
+    kern.emit_sub_r4_stage2_v2(a, True, "sub_r4_stage2_v2_div4")
+    kern.emit_sub_fft_stage(a, 2, True, "sub_stage_v2_div2")
+    kern.emit_sub_stage_tw2d_v2(a)
+    kern.emit_sub_r4_stage0_v4(a, True, "sub_r4_stage0_v4_div2")
+    kern.emit_sub_r4_stage2_v4(a, True, "sub_r4_stage2_v4_div4")
+    kern.emit_sub_fft_stage(a, 4, True, "sub_stage_v4_div2")
+
+
 def program(two: bool) -> tuple[ca.CevaAsm, list[int]]:
     a = ca.CevaAsm(PMEM)
     a.vec_init(enable_stride=True, include_modg=True)
@@ -937,20 +967,7 @@ def program(two: bool) -> tuple[ca.CevaAsm, list[int]]:
     emit_channel(a, two)
     emit_soft(a, two)
     emit_pair(a)
-    emit_sub_across(a)
-    emit_sub_turns(a)
-    wk.emit_sub_gather(a, "gather", M.planes[0])
-    ldpc.emit_check(a, "check", M.code, M.place)
-    ldpc.emit_pass(a, "pass", M.place)
-    kern.emit_sub_transpose_vtrans(a)
-    kern.emit_sub_r4_stage0_v2(a, True, "sub_r4_stage0_v2_div2")
-    kern.emit_sub_r4_stage2_v2(a, False, "sub_r4_stage2_v2_div2")
-    kern.emit_sub_r4_stage2_v2(a, True, "sub_r4_stage2_v2_div4")
-    kern.emit_sub_fft_stage(a, 2, True, "sub_stage_v2_div2")
-    kern.emit_sub_stage_tw2d_v2(a)
-    kern.emit_sub_r4_stage0_v4(a, True, "sub_r4_stage0_v4_div2")
-    kern.emit_sub_r4_stage2_v4(a, True, "sub_r4_stage2_v4_div4")
-    kern.emit_sub_fft_stage(a, 4, True, "sub_stage_v4_div2")
+    emit_subs(a)
     _, words = a.finalize()
     return a, words
 
@@ -1010,18 +1027,28 @@ class Front:
     def __init__(self, c: ctypes.CDLL, mod: int, two: bool) -> None:
         self.c, self.mod, self.two, self.per, self.t = c, mod, two, 1 + two, Tables()
         c.avatar_front_tables_make(ctypes.byref(self.t), mod, self.per)
-        self.a, words = program(two)
-        self.words = len(words)
-        s = self.s = Sim(words, base_addr=PMEM, strict_timing=True)
-        for at, what in ((M.signs, self.t.signs), (M.comb[0], self.t.comb[0]), (M.comb[1], self.t.comb[1]), (M.tap, self.t.tap), (M.low, self.t.low), (M.high, self.t.high),
-                         (M.fft_tables.base_dmem, M.fft_tables.blob), (M.decode, M.code_blob),
-                         (M.kind_at, struct.pack(f"<{N}I", *(M.planes[0] + v for v in self.t.kind)))):
-            s.load_bytes(at, bytes(what))
-        s.write_u32(M.most, avatar_ldpc.PASSES)
-        s.run(start_addr=PMEM, stop_at={self.a.labels["ready"]}, max_packets=1000)
+        self.off = 0
         self.took: dict[str, int] = {}
         self.signs = [np.frombuffer(self.t.signs, np.uint32)[31 - r % 32:][IN_ROW] != 0 for r in range(32)]
-        self.off = 0
+        self.begin()
+
+    def constants(self) -> tuple[tuple[int, bytes], ...]:
+        """What the DSP needs in its memory for good, and for one modulation"""
+        return tuple((at, bytes(what)) for at, what in (
+            (M.signs, self.t.signs), (M.comb[0], self.t.comb[0]), (M.comb[1], self.t.comb[1]), (M.tap, self.t.tap), (M.low, self.t.low), (M.high, self.t.high),
+            (M.fft_tables.base_dmem, M.fft_tables.blob), (M.decode, M.code_blob)))
+
+    def kinds(self) -> bytes:
+        return struct.pack(f"<{N}I", *(M.planes[0] + v for v in self.t.kind))
+
+    def begin(self) -> None:
+        self.a, words = program(self.two)
+        self.words = len(words)
+        s = self.s = Sim(words, base_addr=PMEM, strict_timing=True)
+        for at, what in (*self.constants(), (M.kind_at, self.kinds())):
+            s.load_bytes(at, what)
+        s.write_u32(M.most, avatar_ldpc.PASSES)
+        s.run(start_addr=PMEM, stop_at={self.a.labels["ready"]}, max_packets=1000)
 
     def open(self, there: tuple[int, int, bool] | None) -> None:
         """`there`: a signal of somebody else's: first symbol, end, start signal (avatar_test_open_file())"""
@@ -1060,6 +1087,13 @@ class Front:
             bad = np.argwhere(got != want)
             raise AssertionError(f"{what}, {where}: {len(bad)} differ, the first at {tuple(bad[0])}: {got[tuple(bad[0])]}, in C {want[tuple(bad[0])]}")
 
+    def put(self, at: int, window: np.ndarray) -> None:
+        """The samples from the burst's `at` on to the program"""
+        self.s.load_bytes(M.samples, window.tobytes())
+
+    def table(self, p: int) -> None:
+        self.s.load_bytes(M.map, bytes(self.t.cells[p]))
+
     row_at = staticmethod(lambda r: M.rows + r % RING * RB)
 
     def make_row(self, r: int) -> None:
@@ -1077,7 +1111,7 @@ class Front:
         i = np.arange(at, at + FFT)
         ok = (i >= 0) & (i < len(samples))
         window[ok] = samples[i[ok]]
-        self.s.load_bytes(M.samples, window.tobytes())
+        self.put(at, window)
         self.s.load_bytes(M.carrier, bytes(p.carrier))
         self.s.load_bytes(M.delay, bytes(p.delay))
         self.go("row", "fft", "tones", "row_stop")
@@ -1140,7 +1174,7 @@ class Front:
             self.c.avatar_test_words(self.mod, p + w * 4 * BITS[self.mod], soft[w].ctypes.data_as(ctypes.c_void_p))
         turn = ldpc.frames(M.code)
         lanes = np.array([96 * (i // 96) + (i + turn[i // 96]) % 96 for i in range(N)])
-        s.load_bytes(M.map, bytes(self.t.cells[p]))
+        self.table(p)
         self.go("pair", "fetched", "pair_stop")
         # the decoder leaves RAW as it was
         self.same("a pair's soft values", np.frombuffer(s.dump_bytes(M.raw, 4 * N), np.int16).reshape(-1, 2), soft[:, lanes].T, p)

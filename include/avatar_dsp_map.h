@@ -1,0 +1,78 @@
+/*
+ * avatar_dsp_map.h: made by dsp/ceva/build_avatar_dsp.py. Where the DSP's jobs, and what they need, are in its memory (AD_KINDS_BYTES and what follows:
+ * in shared memory, from the contract's dsp_tables_base on).
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef AVATAR_DSP_MAP_H
+#define AVATAR_DSP_MAP_H
+
+enum {
+    AD_MB_MAGIC = 0x100,
+    AD_MB_OP = 0x104,
+    AD_MB_EXT = 0x108,
+    AD_MB_TO = 0x10c,
+    AD_MB_JOBS = 0x11c,
+    AD_FETCH = 0x140,
+    AD_FETCH_BYTES = 0x4010,
+    AD_OP_ROW = 0x1,
+    AD_OP_CHANNEL1 = 0x2,
+    AD_OP_CHANNEL2 = 0x3,
+    AD_OP_SOFT1 = 0x4,
+    AD_OP_SOFT2 = 0x5,
+    AD_OP_PAIR = 0x6,
+    AD_OP_FOLLOW = 0x7,
+    AD_OP_START = 0x8,
+    AD_OP_RESPOND = 0x9,
+    AD_OP_KINDS = 0xa,
+    AD_JOB_SIZE = 0x200,
+    AD_JOB_SHIFT = 0x214,
+    AD_JOB_ROW = 0x218,
+    AD_JOB_FOLLOW = 0x220,
+    AD_JOB_GRID0 = 0x22c,
+    AD_JOB_GRID1 = 0x28c,
+    AD_JOB_H = 0x2ec,
+    AD_JOB_PHASE0 = 0x2f4,
+    AD_JOB_PHASE1 = 0x308,
+    AD_JOB_EQUAL = 0x31c,
+    AD_JOB_TURN = 0x32c,
+    AD_JOB_BORDER = 0x334,
+    AD_JOB_MOD = 0x33c,
+    AD_JOB_PLANE = 0x340,
+    AD_JOB_SECOND = 0x358,
+    AD_OUT_FOLLOW = 0x380,
+    AD_OUT_PHASE0 = 0x390,
+    AD_OUT_PHASE1 = 0x398,
+    AD_MOST = 0x1c8,
+    AD_FAILS = 0x1c0,
+    AD_TRIES = 0x1c4,
+    AD_CARRIER = 0x3c0,
+    AD_DELAY = 0x540,
+    AD_WINDOW = 0x25400,
+    AD_SIGNS = 0x6c0,
+    AD_COMB9 = 0x22c0,
+    AD_COMB18 = 0x3ec0,
+    AD_CHANNEL = 0xe180,
+    AD_CHANNEL_EVERY = 0x3700,
+    AD_NO_CHANNEL = 0x14f80,
+    AD_ROWS = 0x31480,
+    AD_ROW_BYTES = 0x1b80,
+    AD_ROWS_KEPT = 0x18,
+    AD_PLANES = 0x5a880,
+    AD_PLANE_EVERY = 0xa500,
+    AD_RESPONSES = 0x33480,
+    AD_DMEM_END = 0x7d000,
+    AD_KINDS_BYTES = 0x2400,
+    AD_TABLE_BYTES = 0x1200,
+    AD_TABLES_BYTES = 0x72c00,
+    AD_PAIR_BYTES = 0x180,
+    AD_SLOT_BYTES = 0x2800,
+    AD_SLOTS = 0x8,
+    AD_CELLS_1 = 0x6c00,
+    AD_CELLS_2 = 0x3cc00,
+    AD_IMAGE_BYTES = 0x1f9a0,
+    AD_BOOT_BYTES = 0x240,
+};
+#define AD_BORDERS { { 0, 0 }, { 6908, 0 }, { 6742, 3371 } } /* QPSK, 16QAM, 64QAM */
+
+#endif
