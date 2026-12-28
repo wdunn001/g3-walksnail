@@ -51,7 +51,7 @@ class Recording:
 
     @staticmethod
     def antennas(word):
-        n, pick = FORMATS[word & 0xff][1], word >> 8
+        n, pick = FORMATS[word & 0xff][1], word >> 8 & 0xff
         return [0, 1, 2, 3] if n == 4 else [2 * pick, 2 * pick + 1] if n == 2 else [pick]
 
     def windows(self):
@@ -71,8 +71,8 @@ class Recording:
                 if t[2] > LONGEST or t[3] > t[2]:
                     raise ValueError(what + ': impossible lengths')
                 size = t[2] * CHUNK * ants * 2 * np.dtype(kind).itemsize
-                b = self.f.read(size)
-                if len(b) < size:
+                b = self.f.read(size); blocks = t[14] & 0xffff                                         # behind the samples: the DSP's words, for `walksnail_view compare`
+                if len(b) < size or len(self.f.read(blocks)) < blocks:
                     raise ValueError(what + ': the file ends within it')
             except ValueError as e:
                 print('walkiq: %s. What is before it is used.' % e, file=sys.stderr)       # goggles that lose power leave such a file
