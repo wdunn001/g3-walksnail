@@ -17,9 +17,9 @@ _Static_assert(WALK_BURST == AVATAR_BURST && WALK_STREAM_HZ == AVATAR_RATE_HZ, "
 
 static int complete(walk_parser *p, walk_window *w) {
     const uint32_t bytes = WALK_CHUNK * walk_sample_bytes(w->head.w[WALK_H_FORMAT] & 0xffu);
-    const uint32_t sent = w->tail.w[WALK_T_SENT], good = w->tail.w[WALK_T_GOOD];
+    const uint32_t sent = w->tail.w[WALK_T_SENT], good = w->tail.w[WALK_T_GOOD], blocks = w->tail.w[WALK_T_DSP] & 0xffffu;
     p->open = 0;
-    if (w->tail.w[WALK_T_SEQ] != w->head.w[WALK_H_SEQ] || sent > w->head.w[WALK_H_CHUNKS] || good > sent || w->bytes != (size_t)sent * bytes) {
+    if (w->tail.w[WALK_T_SEQ] != w->head.w[WALK_H_SEQ] || sent > w->head.w[WALK_H_CHUNKS] || good > sent || w->bytes != (size_t)sent * bytes + blocks) {
         p->broken++;
         return 0;
     }
@@ -34,8 +34,9 @@ static int complete(walk_parser *p, walk_window *w) {
     w->head.w[WALK_H_TURNS] = p->turns;
     walk_rec_seal(&w->head);
     w->chunks = good;
+    w->blocks = blocks;
     p->windows++;
-    p->cut += good < w->head.w[WALK_H_CHUNKS];
+    p->cut += good < w->head.w[WALK_H_CHUNKS] && !(w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY);
     return 1;
 }
 
@@ -68,6 +69,11 @@ int walk_parse(walk_parser *p, walk_window *w, const uint8_t *data, size_t n) {
         w->tail = r;
         return complete(p, w);
     }
+    if (walk_rec_ok(&r, WALK_BLOCK_MAGIC) && p->open && w->bytes + sizeof r <= w->room) {
+        memcpy(w->data + w->bytes, &r, sizeof r);
+        w->bytes += sizeof r;
+        return 0;
+    }
     if (p->open) p->broken++;
     p->open = 0;
     if (!body && walk_rec_ok(&r, WALK_HEAD_MAGIC) && r.w[WALK_H_CHUNKS] - 1u < WALK_CHUNKS_MAX && r.w[WALK_H_AT] < WALK_STREAM_WRAP &&
@@ -75,9 +81,22 @@ int walk_parse(walk_parser *p, walk_window *w, const uint8_t *data, size_t n) {
         w->head = r;
         w->bytes = 0;
         w->chunks = 0;
+        w->blocks = 0;
         p->open = 1;
     }
     return 0;
+}
+
+const uint8_t *walk_block_next(const walk_window *w, size_t *at, walk_rec *rec) {
+    const size_t samples = w->bytes - w->blocks;
+    /* the length of a block is in its record, which is behind it: 8, 16 or 24 pairs, all blocks of a window alike */
+    const uint32_t each = walk_dsp_bytes(w->head.w[WALK_H_FORMAT] >> 16 & 0xffu);
+    if (!each || *at + each + sizeof *rec > w->blocks) return NULL;
+    const uint8_t *p = w->data + samples + *at;
+    memcpy(rec, p + each, sizeof *rec);
+    if (!walk_rec_ok(rec, WALK_BLOCK_MAGIC) || (rec->w[WALK_B_WHAT] >> 8 & 0xffu) != (w->head.w[WALK_H_FORMAT] >> 16 & 0xffu) || (rec->w[WALK_B_WHAT] & 0xffu) > 3u) return NULL;
+    *at += each + sizeof *rec;
+    return p;
 }
 
 /* ---- windows to a receiver ---- */
@@ -136,12 +155,65 @@ int walk_link_open(walk_link *l, uint32_t format, uint32_t pick, const walk_rece
     return 0;
 }
 
+static void samples_again(walk_link *l) {
+    l->track.plan.pick = walk_plan_pick(l->track.plan.pick);
+    l->track.plan.id++;
+    l->dsp_bad = 0;
+}
+
+/* A burst that the DSP decoded, without samples. The start signal's place is in the blocks' records */
+static int dsp_window(walk_link *l, const walk_window *w) {
+    const uint32_t at = w->head.w[WALK_H_AT], tick = (uint32_t)((walk_window_sample(w) * WALK_TICKS + WALK_PER / 2u) / WALK_PER);
+    const uint32_t each = walk_dsp_bytes(w->head.w[WALK_H_FORMAT] >> 16 & 0xffu);
+    size_t place = 0;
+    walk_rec r;
+    uint32_t right = 0;
+    int changed = 0;
+    l->start = -1, l->metric = 0;
+    l->dsp_windows++;
+    for (const uint8_t *p; (p = walk_block_next(w, &place, &r)) != NULL;) {
+        const walk_dsp_result one = { .type = WALK_DSP_AVATAR, .data = p, .len = each + sizeof r, .tick = tick };
+        l->start = (int)r.w[WALK_B_AT], l->metric = (int)r.w[WALK_B_METRIC];
+        right += (uint32_t)__builtin_popcount(r.w[WALK_B_GOOD]) + (uint32_t)__builtin_popcount(r.w[WALK_B_GOOD_2]);
+        l->dsp_words += each / 192u;
+        l->dsp_flags |= r.w[WALK_B_WHAT] >> 16;
+        if ((int)r.w[WALK_B_BEHIND] > l->dsp_behind) l->dsp_behind = (int)r.w[WALK_B_BEHIND];
+        if (l->ops && l->ops->push_dsp) (void)l->ops->push_dsp(l->rx, &one);
+    }
+    l->dsp_right += right;
+    l->bursts += l->start >= 0;
+    l->dsp_bad = right ? 0 : l->dsp_bad + 1u;
+    /* a window from before the last change says nothing of the place now */
+    if (w->head.w[WALK_H_PLAN] == l->track.plan.id) changed = walk_track_window(&l->track, at, w->head.w[WALK_H_CHUNKS] * WALK_CHUNK, l->start);
+    if (walk_plan_dsp(l->track.plan.pick) && (l->dsp_state != WALK_DSP_IS_ON || l->dsp_bad >= WALK_DSP_PATIENCE || !l->track.known)) {
+        samples_again(l);
+        changed = 1;
+    }
+    return changed;
+}
+
+/* The antenna whose start signal is most like itself: the DSP takes one */
+static uint32_t best_antenna(const walk_link *l, uint32_t format, uint32_t pick, int n) {
+    int most = -1;
+    uint32_t best = 0;
+    for (uint32_t a = 0; a < walk_format_ants(format); a++) {
+        const avatar_ci16 *const x[1] = { l->x[a] };
+        avatar_found f;
+        const int from = l->start > 1024 ? l->start - 1024 : 0;
+        const int metric = avatar_find(x, 1, n, from, l->start + 1024, &f) ? f.metric : 0;
+        if (metric > most) most = metric, best = walk_format_ant(format, pick, a);
+    }
+    return best;
+}
+
 int walk_link_window(walk_link *l, const walk_window *w) {
-    const uint32_t format = w->head.w[WALK_H_FORMAT] & 0xffu, pick = w->head.w[WALK_H_FORMAT] >> 8;
+    const uint32_t format = w->head.w[WALK_H_FORMAT] & 0xffu, pick = w->head.w[WALK_H_FORMAT] >> 8 & 0xffu;
     const int ants = (int)walk_format_ants(format), n = (int)(w->chunks * WALK_CHUNK);
     const uint32_t at = w->head.w[WALK_H_AT];
     if (ants > 1 && !l->x[ants - 1]) return 0;
     l->windows++;
+    l->dsp_state = (int)(w->tail.w[WALK_T_DSP] >> 16);
+    if (w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY) return dsp_window(l, w);
     int from = 0, to = 0, changed = 0;
     for (int a = 0; a < ants; a++) walk_unpack(w, (uint32_t)a, l->x[a]);
     if (l->follow) walk_track_where(&l->track, at, (uint32_t)n, &from, &to);
@@ -159,6 +231,16 @@ int walk_link_window(walk_link *l, const walk_window *w) {
         (void)l->ops->push_iq(l->rx, &iq);
     }
     l->seq++;
+    if (l->use_dsp && l->follow && l->start >= 0 && walk_track_locked(&l->track) && !walk_plan_dsp(l->track.plan.pick) && l->ops->dsp_how &&
+        l->dsp_state != WALK_DSP_IS_ABSENT && l->dsp_state != WALK_DSP_IS_DEAD) {
+        const uint32_t how = l->ops->dsp_how(l->rx);
+        if (how) {
+            l->track.plan.pick |= (how | WALK_DSP_ANT(best_antenna(l, format, pick, n)) | WALK_DSP_ONLY) << 8;
+            l->track.plan.id++;
+            l->dsp_bad = 0;
+            changed = 1;
+        }
+    }
     return changed;
 }
 

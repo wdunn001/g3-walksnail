@@ -69,6 +69,7 @@ static struct {
     uint64_t end;          /* samples: then sim_run() returns */
     uint64_t wake_at;      /* something the host does at that time */
     void   (*wake)(void);
+    void   (*dsp)(void);   /* the DSP, if there is a model of it (avatar_dsp_model.h) */
     struct s2_dwc3_dev *dev;
     jmp_buf  back;
     uint32_t tuned[3];
@@ -117,6 +118,7 @@ static void sim_advance(uint32_t samples) {
         g_sim.wake = NULL;
         f();
     }
+    if (g_sim.dsp) g_sim.dsp();
     if (g_sim.now >= g_sim.end) longjmp(g_sim.back, 1);
 }
 static void sim_look(void) {
@@ -210,6 +212,8 @@ static void sim_init(uint64_t now, uint32_t place, sim_air air, sim_host host) {
         sim_map(0x61100000u, 0x100000u);
         if (!g_sim_l1c) sim_map(0x71200000u, 0x10000u);
         sim_map(0x73000000u, 0x400000u);
+        sim_map(0x72000000u, 0x80000u);
+        sim_map(0x40004000u, 0x1000u);
     }
     memset(&g_sim, 0, sizeof g_sim);
     memset((void *)(uintptr_t)SIM_RING, 0, 716800u);

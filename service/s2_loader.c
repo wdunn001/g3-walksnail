@@ -9,6 +9,7 @@
  */
 #define _DEFAULT_SOURCE
 #include "s2_loader.h"
+#include "avatar_dsp_stage.h"
 #include "walk_bridge.h"
 
 #include <dirent.h>
@@ -330,6 +331,29 @@ int s2_radio_stock(int wait) {
     return 0;
 }
 
+/* The DSP's program and tables in shared memory. The AP firmware looks at their sums before it uses them */
+static int stage_dsp(int fd, int tty, const s2_load_plan *plan) {
+    const uint8_t *const from[AVATAR_STAGE_PARTS] = { plan->dsp_boot, plan->dsp_image, plan->dsp_tables };
+    avatar_dsp_stage s = { .magic = AVATAR_STAGE_MAGIC };
+    char out[1024];
+    for (int part = 0; part <= AVATAR_STAGE_PARTS; part++) {
+        const int last = part == AVATAR_STAGE_PARTS;
+        const uint8_t *p = last ? (const uint8_t *)&s : from[part];
+        const uint32_t n = last ? (uint32_t)sizeof s : avatar_stage_bytes(part), to = last ? AVATAR_STAGE_AT : avatar_stage_at(part);
+        if (last) s.check = avatar_stage_sum(0u, (const uint32_t *)&s, 15u);
+        else s.bytes[part] = n;
+        for (uint32_t at = 0u; at < n; at += 65536u) {
+            const uint32_t piece = n - at < 65536u ? n - at : 65536u;
+            for (uint32_t k = 0u; k < piece && !last; k += 4u) {
+                const uint32_t v = rd_le32(p + at + k);
+                s.sum[part] = avatar_stage_sum(s.sum[part], &v, 1u);
+            }
+            if (fb_send(fd, NULL, p + at, piece) < 0 || lk_cmd(tty, out, sizeof out, "mc 0x%x 0x%x 0x%x", S2_DOWNLOAD_BUF, to + at, piece) < 0) return -1;
+        }
+    }
+    return 0;
+}
+
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     if (!plan || !plan->ap || plan->ap_len < 256u || plan->ap_len > (size_t)TG_S2DSP_AP_STANDALONE_MAX ||
         !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > S2_L1C_MAX) {
@@ -423,6 +447,8 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     (void)lk_read_word(tty, l1c_dtcm + 0x2cu, &afe_ok);
     fprintf(stderr, "s2_loader: standalone L1C alive (%zu B -> 0x%08x, ver=%u hb=%u->%u afe=%u)\n",
             plan->l1c_len, l1c_itcm, ver, hb0, hb1, afe_ok);
+
+    if (plan->dsp_boot && stage_dsp(fd, tty, plan) < 0) fprintf(stderr, "s2_loader: the DSP's program is not all there: samples only\n");
 
     size_t alen = (plan->ap_len + 0xfffu) & ~(size_t)0xfffu;
     uint32_t ap_base = (uint32_t)TG_S2DSP_AP_STANDALONE_BASE;

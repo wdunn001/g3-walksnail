@@ -8,8 +8,8 @@
   "id": "walksnail",
   "name": "Walksnail Avatar",
   "version": "0.0.1",
-  "summary": "Walksnail Avatar receive mod in the making. Receive only. Records radio samples; its receiver is too slow for live video.",
-  "description": "Experimental. The radio loader, stock restore, session, video plane and OSD of the fpvOS mod, and a Walksnail Avatar receiver tested on calculated signals only. Samples go from the radio to the receiver or to a file, which was tested against a model of the radio and not on goggles. The receiver is too slow for live video on the goggles' CPU. It has nothing to transmit with.",
+  "summary": "Walksnail Avatar receive mod in the making. Receive only. Records radio samples; decoding on the radio's DSP is untested on goggles.",
+  "description": "Experimental. The radio loader, stock restore, session, video plane and OSD of the fpvOS mod, and a Walksnail Avatar receiver tested on calculated signals only. Samples go from the radio to the receiver or to a file, and the radio's DSP decodes in place of the goggles' CPU, which is too slow for live video. All of that was tested against models and not on goggles. It has nothing to transmit with.",
   "authors": [
     {
       "name": "Benedikt Kleiner",
@@ -39,6 +39,10 @@
     "shows HEVC video at 1280x720 or 1920x1080 on the goggles' video plane",
     "on command, records the radio's received samples to a file",
     "adds a Walksnail page with a channel list to the tinkerglass console and a status row on Home"
+  ],
+  "assets": [
+    "assets/avatar_dsp_boot.bin",
+    "assets/avatar_dsp.bin"
   ],
   "build": {
     "preload": {
@@ -88,6 +92,8 @@
           "service/avatar_phy.c",
           "service/avatar_fft.c",
           "service/avatar_code.c",
+          "service/avatar_dsp.c",
+          "service/avatar_front.c",
           "service/walk_receiver_file.c",
           "service/s2_loader.c",
           "service/video_out.c",

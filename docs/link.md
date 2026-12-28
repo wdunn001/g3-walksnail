@@ -6,10 +6,24 @@ AP    cuts windows out of the ring by the timer, sends them over USB     dsp/m7/
 Linux one thread reads USB and puts windows together                     service/walk_feed.c, s2_bridge_port()
       finds the start signal, plans the next windows, unpacks            service/walk_link.c, walk_track.c
       receiver (docs/avatar-rx.md) or file (docs/walkiq.md)
+DSP   once the signal is known: decodes each burst out of the ring       docs/avatar/DSP.md; the AP sends words in place of samples
 L1C   gain: by the power within windows, changed behind a window         include/walk_gain.h
 ```
 
 It receives only. The new bridge command, 23, starts, changes and stops the stream. It carries no address and no register.
+
+## Words in place of samples
+
+The DSP was given no command of its own. Bits 8 to 15 of a plan's `pick` say what it is to do with the burst of each window: modulation, one or two ports, a port that is silent, the antenna,
+and whether samples are wanted besides. The AP refuses other values. All addresses are fixed in the firmware.
+
+After the samples, or without them, the AP sends each of the four blocks as soon as it is decoded: 384 bytes for a pair of code words, and a record ("WIQB") with the words that are right,
+the passes, how late it was, and what the start signal gave. The trailer's word 14 has the bytes of blocks and the DSP's state. A window with samples and words is 1.7 MB/s more than
+one with samples only at QPSK, 5.2 MB/s at 64QAM. Without samples that is all there is.
+
+`join` begins with samples. The receiver on Linux decodes a burst now and then, and with that knows modulation and ports. Then the host picks the antenna whose start signal is most
+like itself, and asks for words only. After 8 windows in a row without a right word it takes samples again, because the transmitter may have changed its modulation. If the
+DSP has no program or does not answer, it stays with samples. `join --dsp=off` never uses it.
 
 ## Windows
 
@@ -64,7 +78,7 @@ A version with vector instructions, or on the DSP, would need far less. How much
 
 What follows:
 
-* `join` works as a chain, but drops most windows. It will not show steady video. It says so with "dropped" in its line a second.
+* `join` without the DSP works as a chain, but drops most windows. It will not show steady video. It says so with "dropped" in its line a second.
 * `record` does not decode and does not depend on this.
 * `walksnail_view decode FILE.wiq` measures the real time on the goggles, without the radio.
 
@@ -81,7 +95,10 @@ use `--gain` there once the level is known.
 
 * `walk_stream_test`: the AP firmware itself on a model of timer, ring and USB. Each sample is the one its number says, in all formats, over the timer's
   wrap. With slow USB and slow copying, what is called good is good. A host that dies does not hang the radio.
-* `walk_link_test`: an H.265 file as Avatar bursts through noise, AP firmware, link and receiver: the same bytes come out, in five cases.
+* `walk_link_test`: an H.265 file as Avatar bursts through noise, AP firmware, link and receiver: the same bytes come out, in five cases with
+  samples and three with the DSP's model; two more record both and compare them.
+* `walk_dsp_test`: the AP firmware with a model of the DSP: not loaded, damaged, dead, dying within a burst, up to 6 times too slow, stopped and started again. The samples and windows do not
+  suffer, and no word is called right that is not. Then the change from samples to the DSP, over a change of modulation, and back.
 * `walk_track_test`: clocks up to 100 ppm off, a third of the bursts missing, a beacon, silence, a jump.
 * `walk_gate_test`: the L1C program with a front end whose level follows its gain; something 30 dB louder between bursts changes nothing.
 * `walkiq_test.py`: vectors through AP firmware, recorder, `walkiq.py` and `check_decoder.py`; a lost transfer, a full disk, a cut file.

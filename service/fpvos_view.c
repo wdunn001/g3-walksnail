@@ -134,6 +134,10 @@ uint8_t *fpvos_load_l1c_image(size_t *out_len) {
     return load_asset_file("walksnail_l1c_standalone.bin", 65536u, out_len);
 }
 
+uint8_t *fpvos_load_dsp_image(int which, size_t *out_len) {
+    return load_asset_file(which ? "avatar_dsp.bin" : "avatar_dsp_boot.bin", which ? 0x30000u : 4096u, out_len);
+}
+
 const char *fpvos_run_root(void) {
     const char *r = getenv("TG_RUN_ROOT");
     return r && *r ? r : TG_PATH_RUN;
@@ -172,6 +176,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "session")) return cmd_session(argc, argv);
     if (!strcmp(cmd, "replay")) return cmd_replay(argc, argv);
     if (!strcmp(cmd, "decode")) return cmd_decode(argc, argv);
+    if (!strcmp(cmd, "compare")) return cmd_compare(argc, argv);
     if (!strcmp(cmd, "panel-guard")) return panel_out_guard_main(fpvos_video_panel_reset);
     if (!strcmp(cmd, "osd-test")) return cmd_osd_test(argc, argv);
 

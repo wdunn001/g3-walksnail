@@ -10,6 +10,7 @@
 
 #include <math.h>
 
+#include "avatar_dsp_model.h"
 #include "avatar_sim.h"
 #include "avatar_stream.h"
 #include "walk_link.h"
@@ -21,7 +22,7 @@ static uint8_t g_v[1 << 20], g_got[1 << 20];
 static size_t g_n, g_len, g_at;
 static void on_unit(void *c, const uint8_t *p, size_t n, int key) { (void)c, (void)key; memcpy(g_got + g_len, p, n), g_len += n; }
 
-typedef struct { const char *name; avatar_mod mod; uint32_t format, pick; int ports; double snr, ppm, carrier; } trial;
+typedef struct { const char *name; avatar_mod mod; uint32_t format, pick; int ports; double snr, ppm, carrier; int dsp; double slow; } trial; /* dsp: 1: it takes over, 2: it decodes besides the samples */
 static const trial *g_t;
 static sim_rng g_rng;
 static uint64_t g_begin;
@@ -108,12 +109,21 @@ static void run(const trial *t, const char *dir, unsigned number) {
     sim_init(now, 54321u, air, host);
     if (t->format == WALK_F_ONE16) ((volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL)->ant_mask = 3u;
     const walk_sink sink = { .access_unit = on_unit };
-    assert(walk_link_open(&g_link, t->format, t->pick, walk_receiver_radio(), &sink) == 0);
+    const uint32_t how = t->dsp == 2 ? (uint32_t)(t->mod - AVATAR_QPSK + 1) | (t->ports == 2 ? WALK_DSP_TWO : 0u) | WALK_DSP_ANT(t->format == WALK_F_PAIR8 ? 2u * t->pick : t->pick) : 0u;
+    model_init();
+    if (t->slow > 0) g_dsp.slow = t->slow;
+    model_stage(0);
+    assert(walk_link_open(&g_link, t->format, t->pick | how << 8, walk_receiver_radio(), &sink) == 0);
+    g_link.use_dsp = t->dsp == 1;
     order(WALK_OP_START, &g_link.track.plan);
     sim_run((uint64_t)ALL * PERIOD);
     const uint32_t windows = g_p.windows, bursts = g_link.bursts;
     const int locked = walk_track_locked(&g_link.track);
     const double ppm = (g_link.track.period / (double)WALK_PERIOD_256 - 1) * 1e6;
+    if (t->dsp) printf("    DSP: started %u times, %u windows, %u of %u words right, last block %d samples after a burst's end, flags %u\n", g_dsp.boots, g_link.dsp_windows, g_link.dsp_right,
+                       g_link.dsp_words, g_link.dsp_behind, g_link.dsp_flags);
+    if (t->dsp) assert(g_dsp.boots == 1 && g_dsp_is == WALK_DSP_IS_ON);
+    if (t->dsp == 1) assert(g_link.dsp_windows + 12 > windows && !g_link.dsp_flags && g_link.dsp_right > g_link.dsp_words * 9 / 10);
     walk_link_close(&g_link);
     printf("%-26s %3d periods, %3u windows, %3u with a burst, %u plans, period %+.0f ppm, %zu of %zu bytes\n", t->name, g_burst, windows, bursts, g_plans, ppm, g_len, g_n);
     assert(locked && !g_p.lost && !g_p.broken && !g_p.cut);
@@ -127,7 +137,16 @@ static void run(const trial *t, const char *dir, unsigned number) {
     assert(f && out && walk_decode_file(f, out, &r) == 0 && r.bursts >= bursts && r.bytes == g_n);
     rewind(out);
     assert(fread(g_got, 1, g_n + 1, out) == g_n && !memcmp(g_got, g_v, g_n));
+    if (t->dsp != 1) assert(r.how == ((uint32_t)(t->mod - AVATAR_QPSK + 1) | (t->ports == 2 ? WALK_DSP_TWO : 0u)));
     printf("    from %s: %u windows, %.0f us each here\n", name, r.windows, r.mean_us);
+    if (t->dsp == 2) {
+        walk_compare_result c;
+        rewind(f);
+        assert(walk_compare_file(f, NULL, &c) == 0);
+        printf("    compared: %u bursts, %u only in C, %u only by the DSP; %u words, %u right in both, %u only by the DSP, %u only in C, %u without a turn; flags %u\n", c.bursts, c.dsp_missed, c.c_missed,
+               c.words, c.both, c.dsp_only, c.c_only, c.no_turn, c.flags);
+        assert(c.bursts + 3 > bursts && c.both > c.words * 9 / 10 && !c.different && !c.lock_differs && !c.dsp_only);
+    }
     fclose(f);
     fclose(out);
 }
@@ -143,9 +162,13 @@ int main(int argc, char **argv) {
     g_w.data = malloc(g_w.room);
     g_air = malloc(PERIOD * sizeof *g_air);
     const trial k[] = {
-        { "QPSK, antennas 0 and 1", AVATAR_QPSK, WALK_F_PAIR8, 0, 1, 7, 10, 2000 }, { "16QAM, 2 ports, 2 and 3", AVATAR_QAM16, WALK_F_PAIR8, 1, 2, 12, -20, -8000 },
-        { "64QAM, four antennas", AVATAR_QAM64, WALK_F_QUAD8, 0, 1, 14, 5, 500 }, { "QPSK, antenna 3 alone", AVATAR_QPSK, WALK_F_ONE8, 3, 1, 10, 0, 0 },
-        { "16QAM, antenna 1, 16 bits", AVATAR_QAM16, WALK_F_ONE16, 1, 1, 16, 30, 1000 },
+        { "QPSK, antennas 0 and 1", AVATAR_QPSK, WALK_F_PAIR8, 0, 1, 7, 10, 2000, 0, 1 }, { "16QAM, 2 ports, 2 and 3", AVATAR_QAM16, WALK_F_PAIR8, 1, 2, 12, -20, -8000, 0, 1 },
+        { "64QAM, four antennas", AVATAR_QAM64, WALK_F_QUAD8, 0, 1, 14, 5, 500, 0, 1 }, { "QPSK, antenna 3 alone", AVATAR_QPSK, WALK_F_ONE8, 3, 1, 10, 0, 0, 0, 1 },
+        { "16QAM, antenna 1, 16 bits", AVATAR_QAM16, WALK_F_ONE16, 1, 1, 16, 30, 1000, 0, 1 },
+        /* the DSP from the first decoded burst on, without samples; and besides them */
+        { "QPSK, DSP", AVATAR_QPSK, WALK_F_PAIR8, 0, 1, 12, 10, 2000, 1, 1 }, { "16QAM, 2 ports, DSP", AVATAR_QAM16, WALK_F_PAIR8, 1, 2, 20, -20, -8000, 1, 1 },
+        { "64QAM, DSP", AVATAR_QAM64, WALK_F_QUAD8, 0, 1, 27, 5, 500, 1, 1 }, { "64QAM, 16 bits, both", AVATAR_QAM64, WALK_F_ONE16, 1, 1, 27, 5, 500, 2, 1 },
+        { "QPSK, antenna 3, both", AVATAR_QPSK, WALK_F_ONE8, 3, 1, 14, 5, 500, 2, 1 },
     };
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) run(&k[i], argc > 2 ? argv[2] : NULL, i);
     free(g_w.data);

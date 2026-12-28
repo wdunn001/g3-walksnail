@@ -8,9 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "avatar_dsp.h"
 #include "avatar_rx.h"
 #include "avatar_stream.h"
 #include "walk_receiver.h"
+#include "walk_stream.h"
+#include "walk_track.h"
 
 enum {
     ROOM = 3 * AVATAR_BURST,          /* samples kept of each antenna */
@@ -36,6 +39,9 @@ typedef struct {
     uint64_t       samples;
     uint32_t       bytes, bursts;
     int            snr_db;
+    uint32_t       how;               /* the last signal with right words, as WALK_DSP_* */
+    uint32_t       dsp_words, dsp_right, dsp_pairs, dsp_passes; /* a second's, of the DSP */
+    uint8_t        data[AVATAR_BLOCK_BYTES_MAX];
 } radio_rx;
 
 static void restart(radio_rx *rx) {
@@ -70,15 +76,17 @@ static int db(uint64_t a, uint64_t b) {
 
 static void tell(radio_rx *rx) {
     if (rx->samples < AVATAR_RATE_HZ / 4 || !rx->sink.telemetry) return;
-    const int quality = 4 * rx->snr_db;
+    /* The DSP does not tell the noise: how many words were right, and how much work they were */
+    const int quality = rx->dsp_words ? (int)((uint64_t)rx->dsp_right * 100 / rx->dsp_words) - (int)(rx->dsp_passes * 10 / (rx->dsp_pairs ? rx->dsp_pairs : 1)) : 4 * rx->snr_db;
     const walk_telemetry t = {
         .linked = rx->bursts > 0,
         .kbps = (int32_t)((rx->stream.video_bytes - rx->bytes) * 8ull * (AVATAR_RATE_HZ / 1000) / rx->samples),
-        .quality = !rx->bursts ? 0 : quality > 100 ? 100 : quality,
+        .quality = !rx->bursts || quality < 0 ? 0 : quality > 100 ? 100 : quality,
         .armed = rx->stream.said.armed,
     };
     rx->sink.telemetry(rx->sink.ctx, &t);
     rx->samples = 0, rx->bursts = 0, rx->bytes = rx->stream.video_bytes;
+    rx->dsp_words = rx->dsp_right = rx->dsp_pairs = rx->dsp_passes = 0;
 }
 
 static void drop(radio_rx *rx, int n) {
@@ -132,6 +140,11 @@ static void work(radio_rx *rx, int last) {
         for (int k = 0; k < AVATAR_BLOCKS; k++) data[k] = rx->burst->block[k].data, words[k] = rx->burst->block[k].words, right[k] = rx->burst->block[k].good;
         avatar_stream_burst(&rx->stream, data, words, right);
         rx->bursts += good > 0;
+        for (int k = 0; k < AVATAR_BLOCKS; k++) {
+            const avatar_block *o = &rx->burst->block[k];
+            if (!o->good) continue;
+            rx->how = o->found < AVATAR_QPSK ? 0u : (uint32_t)(o->found - AVATAR_QPSK + 1) | (rx->burst->ports == 2 ? WALK_DSP_TWO | WALK_DSP_OFF((uint32_t)rx->burst->off) : 0u);
+        }
         rx->snr_db = db(rx->burst->signal, rx->burst->noise);
         rx->from = f.at + AVATAR_BURST - 1024;
     }
@@ -182,10 +195,28 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
     return 0;
 }
 
+/* A block from the radio's DSP: corrected words, to where this file's own go */
 static int radio_dsp(void *ctx, const walk_dsp_result *r) {
-    (void)ctx, (void)r;
-    return -1;
+    radio_rx *rx = ctx;
+    walk_rec b;
+    if (r->type != WALK_DSP_AVATAR || r->len < sizeof b) return -1;
+    memcpy(&b, r->data + r->len - sizeof b, sizeof b);
+    const uint32_t bytes = walk_dsp_bytes(b.w[WALK_B_WHAT] >> 8 & 0xffu);
+    if (!walk_rec_ok(&b, WALK_BLOCK_MAGIC) || !bytes || r->len != bytes + sizeof b) return -1;
+    const int pairs = (int)(bytes / AVATAR_DSP_PAIR);
+    const uint64_t good = avatar_dsp_block(r->data, pairs, b.w[WALK_B_GOOD] | (uint64_t)b.w[WALK_B_GOOD_2] << 32, rx->data);
+    /* samples of before, if some come again, are not to be put behind these */
+    if (rx->begun) restart(rx);
+    avatar_stream_block(&rx->stream, rx->data, 2 * pairs, good);
+    rx->dsp_words += (uint32_t)(2 * pairs), rx->dsp_right += (uint32_t)__builtin_popcountll(good);
+    rx->dsp_pairs += (uint32_t)__builtin_popcount(b.w[WALK_B_DONE]), rx->dsp_passes += b.w[WALK_B_PASSES];
+    rx->bursts += good != 0;
+    rx->samples += WALK_PERIOD_256 / 256 / AVATAR_BLOCKS;
+    tell(rx);
+    return 0;
 }
+
+static uint32_t radio_how(void *ctx) { return ((const radio_rx *)ctx)->how; }
 
 static void radio_flush(void *ctx) {
     radio_rx *rx = ctx;
@@ -205,7 +236,7 @@ static void radio_close(void *ctx) {
 const walk_receiver_ops *walk_receiver_radio(void) {
     static const walk_receiver_ops k = {
         .name = "avatar", .want = { .rate_hz = AVATAR_RATE_HZ, .antennas = (1u << AVATAR_ANTS) - 1u },
-        .open = radio_open, .push_iq = radio_iq, .push_dsp = radio_dsp, .flush = radio_flush, .close = radio_close,
+        .open = radio_open, .push_iq = radio_iq, .push_dsp = radio_dsp, .dsp_how = radio_how, .flush = radio_flush, .close = radio_close,
     };
     return &k;
 }

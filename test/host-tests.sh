@@ -33,8 +33,10 @@ SIM="test/avatar_sim.c service/ar8030_ldpc.c" # its encoder
 python3 dsp/ceva/avatar_tables.py --check
 python3 test/avatar_fft_dsp.py
 run avatar_rx_test -O2 $AVATAR $SIM
+run avatar_lead_test -O2 $AVATAR $SIM
 run avatar_front_test -O2 service/avatar_front.c $AVATAR
 python3 dsp/ceva/avatar_front.py some
+python3 dsp/ceva/build_avatar_dsp.py --check some
 $CC -O2 $AVATAR test/avatar_iq_file.c -o /tmp/avatar_iq_file -lm
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}'
 python3 docs/avatar/check_decoder.py --candidate '/tmp/avatar_iq_file {iq}' --snr 17 --cfo 7000 \
@@ -55,13 +57,14 @@ asan() {
 }
 asan avatar_stream_test test/data/testsrc-720p.h265 test/data/testsrc-1080p.h265
 asan avatar_stream_fuzz 300
-$CC -O2 $AVATAR service/avatar_stream.c service/avatar_receiver.c $SIM test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
+$CC -O2 $AVATAR service/avatar_dsp.c service/avatar_front.c service/avatar_stream.c service/avatar_receiver.c $SIM test/avatar_receiver_test.c -o /tmp/avatar_receiver_test -lm
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 # DSP toolchain: assembler and simulator
 bash test/lane-dsptests.sh
 # The AP firmware on a model of the radio, and all that comes behind it
-LINK="service/walk_record.c service/walk_feed.c service/walk_link.c service/walk_track.c service/avatar_stream.c service/avatar_receiver.c $AVATAR"
+LINK="service/walk_record.c service/walk_feed.c service/walk_link.c service/walk_track.c service/avatar_stream.c service/avatar_receiver.c service/avatar_dsp.c service/avatar_front.c $AVATAR"
 run walk_stream_test -O2 -no-pie $LINK
+run walk_dsp_test -O2 -no-pie $LINK $SIM
 $CC -O2 -no-pie $LINK $SIM test/walk_link_test.c -o /tmp/walk_link_test -lm -lpthread
 rm -rf /tmp/walk_link && mkdir /tmp/walk_link
 timeout 600 /tmp/walk_link_test test/data/testsrc-1080p.h265 /tmp/walk_link
