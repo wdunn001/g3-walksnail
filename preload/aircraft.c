@@ -1,20 +1,20 @@
 /*
- * aircraft.c — the FPVOS row in the stock Select Aircraft menu (Goggles 3, fw 01.00.1600).
+ * aircraft.c — the WALKSNAIL row in the stock Select Aircraft menu (Goggles 3, fw 01.00.1600).
  *
  * After aircraft.c of OpenOFDM and aircraft_switch.c of the Analog mod, whose RE-aircraft-switch.md has the class map.
  * Select Aircraft is a radio group fed by DuStatusMenuUavSwitchItemMenuDataSource. Three pointers are replaced:
  *
  *   vtable Size   what was there + 1
- *   vtable At     the extra index returns a copy of a stock tile, "FPVOS"
+ *   vtable At     the extra index returns a copy of a stock tile, "WALKSNAIL"
  *   GOT setter    a press on it starts the last channel, or opens the channel list while a session runs. A press on
  *                 another row ends a running session: an aircraft of DJI's then goes on to what was there, another mod's
  *                 row does not, since it would take the radio before it is back (press it again then)
  *
  * During a session the row has the tick. DJI's menu drops a press on the ticked row, so the getter answers "none" while a
- * press is looked at: FPVOS can open the list, and the aircraft DJI's UI still has can end the session.
+ * press is looked at: WALKSNAIL can open the list, and the aircraft DJI's UI still has can end the session.
  *
- * What was there is called through, whatever it is. Put in after the rows of the Analog mod (at once) and OpenOFDM
- * (3 s), so theirs come before this one and their presses pass through here.
+ * What was there is called through, whatever it is. Put in after the rows of the Analog mod (at once), OpenOFDM
+ * (3 s) and fpvOS (6 s), so theirs come before this one and their presses pass through here.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -35,14 +35,14 @@
 #include "tg.h"
 #include "fpvos_session.h"
 #include "osd.h"
-#include "tg_fpvos_contract.h"
+#include "tg_walksnail_contract.h"
 #include "tg_request.h"
 
 #define BUILD_LINE "ro.build.version.incremental=38460"   /* fw 01.00.1600 */
 #define SET_GOT_FROM_VMT 0x2bb80    /* the setter's GOT slot, relative to the tile class vtable */
 #define SLOT_SIZE 11
 #define SLOT_AT   12
-#define SETTLE_MS 6000              /* after libew_gls.so: the other mods' rows come first */
+#define SETTLE_MS 9000              /* after libew_gls.so: the other mods' rows, fpvOS's (6000) too, come first */
 #define UAV_INDEX 0x230             /* DuStatusMenuUavSwitchDataSource: the current aircraft's row */
 
 /* MxBindableMenuItemData */
@@ -71,7 +71,7 @@ typedef struct {
 
 static const tg_host *H;
 static ew_syms_t g_ew;
-static int g_row = -1;              /* the index of the FPVOS row last handed to the menu */
+static int g_row = -1;              /* the index of the WALKSNAIL row last handed to the menu */
 static int g_stock_rows;
 static char g_launch[192], g_lock[256], g_leave[256];
 
@@ -80,7 +80,7 @@ static char g_launch[192], g_lock[256], g_leave[256];
 static int launch(const char *line)
 {
     char path[TG_REQUEST_PATH];
-    return tg_request_put(g_launch, "fpvos", line, strlen(line), path, sizeof path);
+    return tg_request_put(g_launch, "walksnail", line, strlen(line), path, sizeof path);
 }
 
 /* The session looks for this file (service/fpvos_session.c) */
@@ -100,7 +100,7 @@ static void *make_tile(void *ds, int n)
         if (t && *(int32_t *)(t + TILE_TYPE) == TILE_TYPE_UAV_SWITCH) stock = t;
     }
     if (!stock) return NULL;
-    void *title = g_ew.new_str("FPVOS");
+    void *title = g_ew.new_str("WALKSNAIL");
     void *value = g_ew.new_obj(g_ew.value_class, 0);
     char *tile = title && value ? g_ew.copy_tile(stock) : NULL;
     if (!tile) return NULL;
@@ -125,7 +125,7 @@ static void *hook_at(void *ds, int index)
     if (n <= 0 || index != n) return g_ew.at(ds, index);
     void *tile = make_tile(ds, n);
     g_row = tile ? index : -1;
-    if (!tile) NOTE(TG_INFO, "no FPVOS row: tile not built");
+    if (!tile) NOTE(TG_INFO, "no WALKSNAIL row: tile not built");
     return tile;                    /* the radio group skips NULL */
 }
 
@@ -133,11 +133,11 @@ static void hook_set(void *self, int index)
 {
     const int on = fpvos_lock_held(g_lock);
     if (g_row >= 0 && index == g_row) {
-        if (launch(on ? "fpvos\n" : "fpvos --last\n") != 0) {
-            NOTE(TG_WARN, "FPVOS pressed, but the launch request cannot be written");
+        if (launch(on ? "walksnail\n" : "walksnail --last\n") != 0) {
+            NOTE(TG_WARN, "WALKSNAIL pressed, but the launch request cannot be written");
             return;
         }
-        NOTE(TG_INFO, "FPVOS -> %s", on ? "the channel list" : "the last channel");
+        NOTE(TG_INFO, "WALKSNAIL -> %s", on ? "the channel list" : "the last channel");
     } else {
         if (!on) { g_ew.set(self, index); return; }
         leave();
@@ -209,7 +209,7 @@ static int aircraft_install(const ew_syms_t *s)
         NOTE(TG_ERROR, "aircraft row: not installed, mprotect failed");
         return 0;
     }
-    NOTE(TG_INFO, "aircraft row: FPVOS added to Select Aircraft");
+    NOTE(TG_INFO, "aircraft row: WALKSNAIL added to Select Aircraft");
     return 1;
 }
 
@@ -269,8 +269,8 @@ void aircraft_start(const tg_host *host)
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     char run[200];
     if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) <= 0) return;
-    snprintf(g_lock, sizeof g_lock, "%s/" TG_FPVOS_LOCK_FILE, run);
-    snprintf(g_leave, sizeof g_leave, "%s/" TG_FPVOS_LEAVE_FILE, run);
+    snprintf(g_lock, sizeof g_lock, "%s/" TG_WALKSNAIL_LOCK_FILE, run);
+    snprintf(g_leave, sizeof g_leave, "%s/" TG_WALKSNAIL_LEAVE_FILE, run);
     char buf[16384];
     const int fd = open("/system/build.prop", O_RDONLY | O_CLOEXEC);
     const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;

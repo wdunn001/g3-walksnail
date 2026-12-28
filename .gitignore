@@ -6,6 +6,5 @@ build/
 !assets/*.bin
 !assets/*.bin.zst
 *.iq
-/test/open8030_mac_test
 .DS_Store
 __pycache__/

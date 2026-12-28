@@ -56,7 +56,7 @@ static int clip_ask(clip_get_t real, void *handle, void *param, int64_t now)
     memcpy(K.answer, param, sizeof K.answer);
     K.handle = handle; K.last = now; K.known = 1;
     pthread_mutex_unlock(&K.mu);
-    TG_LOG(H, TG_INFO, "the last background clip: asked once, kept while fpvOS runs");
+    TG_LOG(H, TG_INFO, "the last background clip: asked once, kept while Walksnail runs");
     return 0;
 }
 

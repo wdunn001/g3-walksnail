@@ -1,9 +1,9 @@
 /*
  * osd_feed.c — the air unit's OSD in DJI's own overlay.
  *
- * fpvos_view sends every screen over a socket (fpvos_osd_link.h). A thread here turns it into the events an O4 air
+ * walksnail_view sends every screen over a socket (fpvos_osd_link.h). A thread here turns it into the events an O4 air
  * unit would send and calls DisplayPortProcess with them, which queues the picture for the UI thread itself. No O4
- * events come meanwhile: fpvos_view has the radio.
+ * events come meanwhile: walksnail_view has the radio.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -24,7 +24,7 @@
 #include "displayport_feed.h"
 #include "fpvos_osd_link.h"
 #include "osd.h"
-#include "tg_fpvos_contract.h"
+#include "tg_walksnail_contract.h"
 
 #define TICK_MS 250
 
@@ -56,7 +56,6 @@ static void *feed_thread(void *arg) {
             heard = now;
             end = on && m.type == FPVOS_OSD_BYE;
             if (on && m.type == FPVOS_OSD_ALIVE) stock_osd_link(m.kbps, m.quality);
-            if (m.type == FPVOS_OSD_SAY) stock_osd_say(m.kbps, m.quality);
             if (m.type == FPVOS_OSD_ARMED) record_armed(m.kbps);
             if (screen && !on) {
                 if (!process) *(void **)&process = dlsym(RTLD_DEFAULT, "DisplayPortProcess");

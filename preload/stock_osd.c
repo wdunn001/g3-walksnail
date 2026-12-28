@@ -8,7 +8,6 @@
  *   and the goggles' own parts
  *   two notifications           dropped by their number: "Connecting to DJI O4 …", "Connection failed …";
  *                               all others pass: overheating, the goggles' battery …
- *   a message of ours           in the box of the second one, while DJI's UI has none for it (stock_osd_say())
  *   bitrate, downlink signal    stay, and get our link's values the way an O4 link's arrive; those of DJI's
  *                               own modem, zeros without an O4 link, are dropped meanwhile
  *   sleep, screensaver          are put off, as with a connected aircraft
@@ -30,9 +29,8 @@
 #include <string.h>
 #include <time.h>
 
-#include "fpvos_air.h"
 #include "osd.h"
-#include "tg_fpvos_contract.h"
+#include "tg_walksnail_contract.h"
 
 #define EXPORT __attribute__((visibility("default")))
 #define REAL(ret, name, ...) \
@@ -80,11 +78,6 @@ static struct {
 } R;
 static int g_rec;                       /* UI thread: the REC sign is ours */
 
-#define SAY_MS 5000
-static void *(*g_new_str)(const char *); /* optional: without it there are no messages of ours */
-static uint32_t g_say_next;             /* atomic: what << 16 | value, 0: none */
-static char g_said[64];                 /* UI thread: the message shown, "": none, and until when */
-static int64_t g_said_until;
 
 static int g_flying, g_watching;        /* atomic */
 static pthread_mutex_t g_start_mu = PTHREAD_MUTEX_INITIALIZER; /* the feed and the guard thread start us */
@@ -114,12 +107,7 @@ EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note) {
 
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note) {
     REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
-    void *ours[0x100 / sizeof(void *)] = { 0 }; /* it reads the caption, and two classes that may be missing */
     if (is_on() && is_note(note, 8, 12)) note = NULL; /* "Connection failed. Try to link …" */
-    if (is_on() && !note && g_said[0] && vmt_of(self) == U.toast) {
-        ours[TG_OSD_UI_NOTE_CAPTION / sizeof(void *)] = g_new_str(g_said);
-        if (ours[TG_OSD_UI_NOTE_CAPTION / sizeof(void *)]) note = ours;
-    }
     if (real) real(self, note);
 }
 
@@ -241,19 +229,6 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* Takes a new message, or takes the old one away. Returns 1 if the box is to look again. */
-static int say_step(int on) {
-    const uint32_t next = __atomic_exchange_n(&g_say_next, 0u, __ATOMIC_ACQ_REL);
-    const int64_t now = mono_ms();
-    if (on && next && g_new_str && fpvos_air_text((int)(next >> 16), (int)(next & 0xffffu), g_said, sizeof g_said)) {
-        g_said_until = now + SAY_MS;
-        return 1;
-    }
-    if (!g_said[0] || (on && now < g_said_until)) return 0;
-    g_said[0] = 0;
-    return 1;
-}
-
 static void apply(void *arg) {
     static int was;
     (void)arg;
@@ -265,8 +240,7 @@ static void apply(void *arg) {
     stay_awake(on);
     if (osd) {
         if (on || g_ngone) hide_all(root, osd, on);
-        const int said = say_step(on);
-        if (on != was || said) { /* those shown now came before: let them look again */
+        if (on != was) { /* those shown now came before: let them look again */
             void *notes = child(root, U.notes), *c = child(notes, U.capsule), *t = child(notes, U.toast);
             if (c && on != was) U.capsule_event(c, c);
             if (t) U.toast_event(t, t);
@@ -327,11 +301,6 @@ void stock_osd_session(int on) {
     if (g_ready) update();
 }
 
-void stock_osd_say(int what, int value) { /* apply() comes 4 times a second */
-    const uint32_t v = value < 0 ? 0u : value > 0xffff ? 0xffffu : (uint32_t)value;
-    __atomic_store_n(&g_say_next, (uint32_t)what << 16 | v, __ATOMIC_RELEASE);
-}
-
 void stock_osd_link(int kbps, int quality) {
     if (!L.push_kbps) return;
     (void)L.push_kbps(kbps);
@@ -374,7 +343,6 @@ static int start(const tg_host *host) {
         S(R.flicker, "DuOSDRecordIndicators_flickerTopRec");
         if (!ok) R.flicker = NULL;
         ok = 1;
-        *(void **)&g_new_str = dlsym(RTLD_DEFAULT, "EwNewStringAnsi");
     }
 #undef S
 #undef N

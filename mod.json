@@ -5,15 +5,19 @@
     "zv902": "1.0.1600"
   },
   "sdk": "^1.0.0",
-  "id": "fpvos",
-  "name": "fpvOS",
-  "version": "0.1.0",
-  "summary": "Receive fpvOS / Open8030 digital FPV video on the goggles' Sparrow2 DSP.",
-  "description": "Experimental digital FPV receiver for fpvOS / Open8030 air units (Caddx Ascent, BETAFPV P1) running the baseband PHY on the DJI Goggles 3 Sparrow2 (C5) CEVA-XC DSP, with Open8030 MAC/link management and hardware video decode on the goggles.",
+  "id": "walksnail",
+  "name": "Walksnail Avatar",
+  "version": "0.0.1",
+  "summary": "Shell of a Walksnail Avatar receive mod. Receive only; there is no Avatar receiver in it yet.",
+  "description": "Experimental. The radio loader, stock restore, session, video plane and OSD of the fpvOS mod, with a receiver interface for Walksnail Avatar video to be written against. This build decodes nothing from the air. It has nothing to transmit with.",
   "authors": [
     {
       "name": "Benedikt Kleiner",
       "github": "https://github.com/bkleiner"
+    },
+    {
+      "name": "wdunn001",
+      "github": "https://github.com/wdunn001"
     }
   ],
   "license": "AGPL-3.0-or-later",
@@ -24,30 +28,16 @@
     "core.display": "^1.0.0"
   },
   "capabilities": [
-    "restarts the goggles' O4 radio with an fpvOS/Open8030 program in its RAM while a session runs, and with DJI's firmware afterwards, also after a crash",
-    "transmits on 5.8 GHz while a session runs: the replies the air unit needs to send its video",
-    "does not start while an O4 aircraft is armed, or while Analog or OpenOFDM has the radio",
-    "adds an FPVOS row to the stock Select Aircraft menu; choosing another aircraft there ends the session",
-    "records what the goggles show with their own recorder during a session, by the Record button or, with DJI's own setting for it, while the aircraft is armed",
+    "restarts the goggles' O4 radio with its own receive-only program in RAM while a session runs, and with DJI's firmware afterwards, also after a crash",
+    "never transmits while its program is on the radio",
+    "does not start while an O4 aircraft is armed, or while fpvOS, Analog, OpenOFDM or Raven has the radio",
+    "adds a WALKSNAIL row to the stock Select Aircraft menu; choosing another aircraft there ends the session",
+    "records what the goggles show with their own recorder during a session, by the Record button",
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
-    "shows the air unit's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
-    "sets the air unit's power and its low power while disarmed as the settings say; the air unit remembers both",
-    "has the air unit send the video mode chosen for it, 1080p at 60 pictures a second unless another is; the air unit remembers it",
-    "sets the air unit's camera, encoder and rate choice as the settings say, in place of what it had; the air unit remembers most of them",
-    "has the air unit take its pictures in step with the goggles' screen, without changing the screen's timing; it stops when the link ends",
-    "moves a linked air unit to another channel on request, until that starts anew",
+    "shows a receiver's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "keeps the goggles awake during a session",
-    "decodes Open8030 MAC/link traffic and displays fpvOS video on the goggles' video plane",
-    "keeps the power, the video mode and the camera's settings for each air unit, and puts them on the settings page when that one links",
-    "adds an fpvOS page with a channel list, pairing and settings to the tinkerglass console and a live status row on Home"
-  ],
-  "assets": [
-    "assets/fpvos_dsp_boot.bin",
-    "assets/fpvos_dsp.bin",
-    "assets/fpvos_burst_boot.bin",
-    "assets/fpvos_burst1.bin",
-    "assets/fpvos_burst2.bin",
-    "assets/fpvos_burst4.bin"
+    "shows HEVC video at 1280x720 or 1920x1080 on the goggles' video plane",
+    "adds a Walksnail page with a channel list to the tinkerglass console and a status row on Home"
   ],
   "build": {
     "preload": {
@@ -78,28 +68,21 @@
           "ui"
         ]
       },
-      "fpvos_view": {
-        "cflags": ["-O3", "-mcpu=cortex-a55"],
+      "walksnail_view": {
+        "cflags": [
+          "-O3",
+          "-mcpu=cortex-a55"
+        ],
         "src": [
           "service/fpvos_view.c",
-          "service/open8030_mac.c",
-          "service/open8030_dev.c",
-          "service/ar8030_ldpc.c",
-          "service/ar8030_stream.c",
-          "service/ar8030_osd.c",
-          "service/ar8030_dsp_rx.c",
-          "service/ar8030_burst.c",
-          "service/ar8030_rx_wide.c",
-          "service/ar8030_tx.c",
-          "service/fpvos_rx.c",
+          "service/walk_join.c",
+          "service/walk_pipeline.c",
+          "service/walk_receiver_null.c",
+          "service/walk_receiver_file.c",
           "service/s2_loader.c",
           "service/video_out.c",
           "service/fpvos_enlarge.c",
           "service/panel_out.c",
-          "service/fpvos_reply.c",
-          "service/fpvos_cmd_txcal.c",
-          "service/fpvos_tx_cal.c",
-          "service/fpvos_join.c",
           "service/fpvos_session.c",
           "service/fpvos_osd_link.c"
         ],
@@ -114,238 +97,46 @@
       }
     },
     "images": {
-      "fpvos_ap.bin": {
-        "src": "dsp/m7/ap_fpvos.c",
-        "ld": "dsp/m7/ap_fpvos.ld",
+      "walksnail_ap.bin": {
+        "src": "dsp/m7/ap_walksnail.c",
+        "ld": "dsp/m7/ap_walksnail.ld",
         "max": 163840
       },
-      "fpvos_l1c_standalone.bin": {
-        "src": "dsp/m7/l1c_fpvos.c",
-        "ld": "dsp/m7/l1c_fpvos.ld",
-        "max": 65536
-      },
-      "fpvos_cp.bin": {
-        "src": "dsp/m7/cp_fpvos.c",
-        "ld": "dsp/m7/cp_fpvos.ld",
+      "walksnail_l1c_standalone.bin": {
+        "src": "dsp/m7/l1c_walksnail.c",
+        "ld": "dsp/m7/l1c_walksnail.ld",
         "max": 65536
       }
     }
   },
-  "config": {
-    "max_bandwidth": {
-      "type": "enum",
-      "label": "Max bandwidth",
-      "default": "40 MHz",
-      "options": ["5 MHz", "10 MHz", "20 MHz", "40 MHz"],
-      "live": true,
-      "help": "The link starts at 5 MHz and goes wider by itself while the signal is strong enough, up to this. Wider carries more video and reaches less far. 40 MHz takes a strong signal and Open8030 on the air unit; the picture is gone for a moment at each change to or from it."
-    },
-    "low_power": {
-      "type": "bool",
-      "label": "Low power while disarmed",
-      "default": true,
-      "live": true,
-      "help": "The air unit sends at 25 mW until the flight controller is armed, which keeps it cooler. The air unit remembers this. Disarmed and too hot it does so in any case. Recording by itself from arming to disarming needs this on: it is how the goggles know."
-    },
-    "max_mcs": {
-      "type": "enum",
-      "label": "Max MCS",
-      "default": "No limit",
-      "options": ["No limit", "MCS 8", "MCS 6", "MCS 5", "MCS 3", "MCS 0"],
-      "live": true,
-      "help": "The highest rate the link may use. A lower one reaches further and carries less video. Below MCS 8 the link does not go to 40 MHz."
-    },
-    "link_profile": {
-      "type": "enum",
-      "label": "Link profile",
-      "default": "Balanced",
-      "options": ["Low latency", "Balanced", "Quality"],
-      "live": true,
-      "help": "Low latency leaves a rate at the first loss and waits 10 s or more before it tries that one again. Quality puts up with a little more loss before it goes down, and is the only one that uses MCS 10 at 40 MHz."
-    },
-    "max_bitrate": {
-      "type": "enum",
-      "label": "Max bitrate",
-      "default": "No limit",
-      "options": ["No limit", "6 Mbps", "8 Mbps", "10 Mbps", "12 Mbps", "15 Mbps", "18 Mbps", "20 Mbps", "22 Mbps", "25 Mbps", "30 Mbps", "35 Mbps", "40 Mbps"],
-      "live": true,
-      "help": "The most video the air unit makes, also when the link could carry more."
-    },
-    "strips": {
-      "type": "enum",
-      "label": "Strips",
-      "default": "2",
-      "options": ["Off", "2", "3", "4"],
-      "live": true,
-      "help": "Each picture is sent as strips of rows, the top one sooner: some 5 ms less delay with 2, about 1 ms less again with 3. New: tried on the bench, not yet in flight. After a try that did not end well it stays off until another number is chosen. Air units without strips send whole pictures."
-    },
-    "refresh_sync": {
-      "type": "bool",
-      "label": "Refresh Sync",
-      "default": true,
-      "live": true,
-      "help": "The air unit takes its pictures in step with the screen, so they wait less for it. For video modes with 50 or 100 pictures a second, and air units that can do it."
-    },
-    "video_strategy": {
-      "type": "enum",
-      "label": "Video strategy",
-      "default": "Race",
-      "options": ["Race", "Wing"],
-      "live": true,
-      "help": "Wing lets the air unit go down to its slowest rate, MCS -1, which reaches furthest. Race stops one above it."
-    },
-    "max_exposure": {
-      "type": "enum",
-      "label": "Max exposure",
-      "default": "No limit",
-      "options": ["No limit", "1 ms", "2 ms", "3 ms", "4 ms", "5 ms", "6 ms", "8 ms", "10 ms"],
-      "live": true,
-      "help": "The longest exposure of a picture. Shorter ones are sharper in motion and darker at dusk."
-    },
-    "anti_flicker": {
-      "type": "enum",
-      "label": "Anti-flicker",
-      "default": "Off",
-      "options": ["Off", "50 Hz", "60 Hz"],
-      "live": true,
-      "help": "Against stripes under lamps: the frequency of the mains."
-    },
-    "ev": {
-      "type": "enum",
-      "label": "Exposure (EV)",
-      "default": "0",
-      "options": ["-1.0", "-0.7", "-0.3", "0", "+0.3", "+0.7", "+1.0"],
-      "live": true,
-      "help": "Brighter or darker than the camera would choose. What its camera does not have is left out."
-    },
-    "white_balance": {
-      "type": "enum",
-      "label": "White balance",
-      "default": "Auto",
-      "options": ["Auto", "Temperature", "Lock current"],
-      "live": true,
-      "help": "Lock current keeps the colours as they are at that moment."
-    },
-    "wb_kelvin": {
-      "type": "int",
-      "label": "White balance temperature",
-      "default": 5500,
-      "min": 4000,
-      "max": 7000,
-      "step": 100,
-      "unit": " K",
-      "live": true,
-      "when": { "white_balance": "Temperature" }
-    },
-    "saturation": {
-      "type": "enum",
-      "label": "Saturation",
-      "default": "Auto",
-      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
-      "live": true,
-      "help": "10 is the most."
-    },
-    "contrast": {
-      "type": "enum",
-      "label": "Contrast",
-      "default": "Auto",
-      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
-      "live": true,
-      "help": "10 is the most."
-    },
-    "sharpness": {
-      "type": "enum",
-      "label": "Sharpness",
-      "default": "Auto",
-      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
-      "live": true,
-      "help": "10 is the most."
-    },
-    "noise_reduction": {
-      "type": "enum",
-      "label": "Noise reduction (3D)",
-      "default": "Auto",
-      "options": ["Off", "Low", "Medium", "High", "Auto"],
-      "live": true,
-      "help": "High smears fast motion."
-    },
-    "rotate": {
-      "type": "enum",
-      "label": "Rotate",
-      "default": "Off",
-      "options": ["Off", "180 degrees"],
-      "live": true,
-      "help": "For a camera mounted upside down. The video stops for a moment when it is sent."
-    },
-    "scene": {
-      "type": "enum",
-      "label": "Scene",
-      "default": "Race",
-      "options": ["Race", "Standard"],
-      "live": true,
-      "help": "The P1 does not have this."
-    },
-    "focus": {
-      "type": "enum",
-      "label": "Focus mode",
-      "default": "Auto",
-      "options": ["Auto", "On", "Off"],
-      "live": true,
-      "help": "More of the bitrate for the middle of the picture."
-    }
-  },
   "menu": [
     {
-      "label": "fpvOS",
-      "subtitle": "Channel of the air unit",
+      "label": "Walksnail Avatar",
+      "subtitle": "Channel list",
       "run": "channels",
       "page_label": "Channels",
-      "priority": 210
-    },
-    {
-      "label": "Pair fpvOS",
-      "subtitle": "On CH 15. Choose this, then press the air unit's pairing button",
-      "run": "channels",
-      "args": ["--pair"],
-      "page_label": "Pair",
-      "priority": 211
-    },
-    {
-      "label": "fpvOS air unit power",
-      "subtitle": "What the air unit may send with when armed",
-      "run": "channels",
-      "args": ["--power"],
-      "page_label": "Air unit power",
-      "priority": 212
-    },
-    {
-      "label": "fpvOS video mode",
-      "subtitle": "Size and rate of the air unit's picture",
-      "run": "channels",
-      "args": ["--video"],
-      "page_label": "Video mode",
-      "priority": 213
+      "priority": 220
     }
   ],
   "home": {
-    "order": 26,
+    "order": 27,
     "glyph": "picture",
     "idle": "Off",
-    "hint": "In Select Aircraft, pick FPVOS",
+    "hint": "In Select Aircraft, pick WALKSNAIL",
     "card": true,
-    "footer": "fpvOS",
+    "footer": "Walksnail",
     "pills": [
       "picture"
     ],
     "logs": [
       {
-        "label": "fpvOS",
-        "file": "fpvos.log"
+        "label": "Walksnail",
+        "file": "walksnail.log"
       }
     ]
   },
   "links": {
-    "source": "https://github.com/bkleiner/tinkerglass-mod-fpvos",
-    "issues": "https://github.com/bkleiner/tinkerglass-mod-fpvos/issues"
+    "source": "https://devops.quasarke.net/william.dunn/g3-walksnail",
+    "issues": "https://devops.quasarke.net/william.dunn/g3-walksnail/issues"
   }
 }

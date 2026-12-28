@@ -37,7 +37,7 @@ int panel_out_restore(panel_out *p);
 /* The same without having opened it: for the guard */
 int panel_out_reset(void *hal, void *disp);
 
-/* `fpvos_view panel-guard`: waits on stdin; without a 'q' before its end, resets the panel */
+/* `walksnail_view panel-guard`: waits on stdin; without a 'q' before its end, resets the panel */
 int panel_out_guard_main(int (*reset)(void));
 
 #endif /* FPVOS_PANEL_OUT_H */

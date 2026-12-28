@@ -13,8 +13,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ar8030_osd.h"
-#include "tg_fpvos_contract.h"
+#include "walk_receiver.h"
+#include "tg_walksnail_contract.h"
 
 typedef int (*dp_process_fn)(void *client, void *event);
 
@@ -35,16 +35,16 @@ static inline void dp_command(dp_process_fn process, uint8_t cmd) { dp_send(proc
 
 static inline int dp_blank(uint8_t c) { return c == 0 || c == ' '; }
 
-static inline void dp_screen(dp_process_fn process, const uint8_t cell[AR8030_OSD_ROWS][AR8030_OSD_COLS],
-                             const uint8_t page[AR8030_OSD_ROWS][AR8030_OSD_COLS]) {
+static inline void dp_screen(dp_process_fn process, const uint8_t cell[WALK_OSD_ROWS][WALK_OSD_COLS],
+                             const uint8_t page[WALK_OSD_ROWS][WALK_OSD_COLS]) {
     dp_command(process, DP_HEARTBEAT);
     dp_command(process, DP_CLEAR);
-    for (int r = 0; r < AR8030_OSD_ROWS; r++) {
-        for (int c = 0; c < AR8030_OSD_COLS;) {
+    for (int r = 0; r < WALK_OSD_ROWS; r++) {
+        for (int c = 0; c < WALK_OSD_COLS;) {
             if (dp_blank(cell[r][c])) { c++; continue; }
             uint8_t msg[4 + DP_TEXT_MAX] = { DP_WRITE, (uint8_t)r, (uint8_t)c, page[r][c] };
             uint32_t n = 0;
-            while (c < AR8030_OSD_COLS && n < DP_TEXT_MAX && !dp_blank(cell[r][c]) && page[r][c] == msg[3])
+            while (c < WALK_OSD_COLS && n < DP_TEXT_MAX && !dp_blank(cell[r][c]) && page[r][c] == msg[3])
                 msg[4 + n++] = cell[r][c++];
             dp_send(process, msg, 4 + n);
         }

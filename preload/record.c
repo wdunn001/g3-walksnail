@@ -5,7 +5,7 @@
  * aircraft: the shortcut bar's Record and the handler of the buttons. During a session both lead here. The recording ends
  * with the session. From OpenOFDM (record.c), which has the way to the recorder from the Analog mod.
  *
- * DJI's setting to record from motors on to motors off counts here too: fpvos_view says whether the aircraft is armed.
+ * DJI's setting to record from motors on to motors off counts here too: walksnail_view says whether the aircraft is armed.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

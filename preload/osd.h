@@ -4,7 +4,7 @@
 
 #include "tg.h"
 
-/* osd_feed.c: takes the screens of fpvos_view and hands them to DJI's overlay, on a thread of its own */
+/* osd_feed.c: takes the screens of walksnail_view and hands them to DJI's overlay, on a thread of its own */
 void osd_feed_start(const tg_host *host);
 
 /* stock_osd.c: DJI's UI while it shows over our picture. Call set() about four times a second, also for a while
@@ -15,10 +15,6 @@ int  stock_osd_settled(void);
 int  stock_osd_layout(void);
 /* The link in DJI's own bitrate and signal elements, from any thread; they are shown from the first call on. */
 void stock_osd_link(int kbps, int quality);
-
-/* A message of ours in DJI's box for some seconds while a session or the OSD is on (feed thread): FPVOS_AIR_SAY_* and its
- * value. One of DJI's own goes first. */
-void stock_osd_say(int what, int value);
 
 /* Look for an armed O4 aircraft (after start; about twice a second), and whether there was one: connected with its motors
  * on, or it was when its link went less than 10 s ago. Always 0 when this UI does not tell. */

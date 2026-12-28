@@ -66,7 +66,7 @@ void fpvos_video_lead_camera(fpvos_video_out *v, double fastest_hz);
 uint32_t fpvos_video_lead(fpvos_video_out *v, uint32_t *period_q8, uint32_t *anchor);
 /* Before it is submitted: the picture with this pts_us was captured then, by the air unit's clock */
 void fpvos_video_captured(fpvos_video_out *v, uint64_t pts_us, uint64_t capture_us);
-/* `fpvos_view panel-guard`: the panel's own timing again */
+/* `walksnail_view panel-guard`: the panel's own timing again */
 int fpvos_video_panel_reset(void);
 
 /* One picture that reached the panel since the last call, oldest first: its pts_us, which must be CLOCK_MONOTONIC then,

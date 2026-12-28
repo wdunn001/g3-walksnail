@@ -1,8 +1,8 @@
 /*
  * guard.c — what the session cannot do for itself:
  *
- *   an armed O4 aircraft   run/fpvos/flying exists while there is one, and the session does not take the radio
- *   a session was killed   run/fpvos/radio without its lock: starts `fpvos_view stock`, which puts DJI's firmware back
+ *   an armed O4 aircraft   run/walksnail/flying exists while there is one, and the session does not take the radio
+ *   a session was killed   run/walksnail/radio without its lock: starts `walksnail_view stock`, which puts DJI's firmware back
  *
  *   DJI's UI               told whether a session runs (stock_osd.c, record.c)
  *
@@ -23,7 +23,7 @@
 
 #include "fpvos_session.h"
 #include "osd.h"
-#include "tg_fpvos_contract.h"
+#include "tg_walksnail_contract.h"
 #include "tg_status.h"
 
 #define ROUND_MS     250
@@ -70,12 +70,13 @@ static void run_stock(void) {
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
-static void restore_step(const char *radio, const char *lock) {
+static void restore_step(const char *radio, const char *lock, const char *fpvos) {
     static int wait, tries;
     char mark[64], boot[64];
     if (wait > 0) { wait--; return; }
     if (access(radio, F_OK) != 0) { tries = 0; return; }
     if (fpvos_lock_held(lock)) return;
+    if (fpvos_lock_held(fpvos)) return; /* its session has the radio now, and puts DJI's firmware back itself */
     if (read_text(radio, mark, sizeof mark) != 0 || read_text("/proc/sys/kernel/random/boot_id", boot, sizeof boot) != 0) return;
     if (strcmp(mark, boot) != 0) { /* the goggles were restarted since, and with them the radio */
         (void)unlink(radio);
@@ -104,9 +105,10 @@ static void flying_step(const char *path) {
 
 static void *guard_thread(void *arg) {
     (void)arg;
-    char radio[256], lock[256], flying[256], status[256];
-    if (file(radio, sizeof radio, TG_FPVOS_RADIO_FILE) || file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) ||
-        file(flying, sizeof flying, TG_FPVOS_FLYING_FILE) || file(status, sizeof status, TG_HOME_STATUS)) return NULL;
+    char radio[256], lock[256], flying[256], status[256], other[256];
+    snprintf(other, sizeof other, "%s/../" TG_WALKSNAIL_FPVOS_LOCK, g_run);
+    if (file(radio, sizeof radio, TG_WALKSNAIL_RADIO_FILE) || file(lock, sizeof lock, TG_WALKSNAIL_LOCK_FILE) ||
+        file(flying, sizeof flying, TG_WALKSNAIL_FLYING_FILE) || file(status, sizeof status, TG_HOME_STATUS)) return NULL;
     (void)unlink(flying);
     if (!fpvos_lock_held(lock)) (void)unlink(status); /* why an earlier session failed */
     int ui = 0;
@@ -122,7 +124,7 @@ static void *guard_thread(void *arg) {
             record_step(on);
         }
         flying_step(flying);
-        restore_step(radio, lock);
+        restore_step(radio, lock, other);
         usleep(ROUND_MS * 1000);
     }
     return NULL;
@@ -134,7 +136,7 @@ void guard_start(const tg_host *host) {
     pthread_t t;
     if (H->path(TG_PATH_KIND_RUN, NULL, g_run, sizeof g_run) <= 0 ||
         H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files) <= 0) return;
-    snprintf(g_bin, sizeof g_bin, "%s/bin/fpvos_view", files);
+    snprintf(g_bin, sizeof g_bin, "%s/bin/walksnail_view", files);
     if (pthread_create(&t, NULL, guard_thread, NULL) == 0) pthread_detach(t);
     else TG_LOG(H, TG_ERROR, "no guard: a killed session would keep the radio until a restart");
 }

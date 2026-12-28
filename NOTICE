@@ -1,5 +1,6 @@
-tinkerglass-mod-fpvos
-Copyright (c) 2026 Benedikt Kleiner
+g3-walksnail, made from tinkerglass-mod-fpvos
+Copyright (c) 2026 Benedikt Kleiner (tinkerglass-mod-fpvos)
+Modifications 2026 wdunn001
 
 This project is licensed under the GNU Affero General Public License v3.0 or
 later (AGPL-3.0-or-later); see LICENSE.
@@ -7,9 +8,9 @@ later (AGPL-3.0-or-later); see LICENSE.
 Based on tinkerglass-mod-template from tinkerglass-org/tinkerglass
 (AGPL-3.0-or-later).
 
-AR8030 PHY geometry, WiMAX IEEE 802.16e QC-LDPC decoder, H.265 0x80 record
-framing, and FE A5 OSD/command codecs are derived from apoorv1in/fpvDROID
-(GPL-2.0-or-later) and gehee/Open8030 (MIT) / gehee/fpvOS (GPL-3.0).
+The FE A5 OSD codec and H.265 record framing of upstream, derived from
+apoorv1in/fpvDROID (GPL-2.0-or-later) and gehee/Open8030 (MIT) / gehee/fpvOS
+(GPL-3.0), are not part of this tree any more; its history has them.
 
 The Select Aircraft row, recording, clip polling, the handling of DJI's UI and
 the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87

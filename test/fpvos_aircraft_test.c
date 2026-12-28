@@ -1,5 +1,5 @@
 /*
- * fpvos_aircraft_test.c — the FPVOS row over a pretended menu library: three aircraft of DJI's, optionally with a row of
+ * fpvos_aircraft_test.c — the WALKSNAIL row over a pretended menu library: three aircraft of DJI's, optionally with a row of
  * another mod below ours. The vtable and the GOT slot have pages of their own. After OpenOFDM's aircraft_test.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -80,12 +80,12 @@ int main(void) {
         assert(ticked(1) == -1 && ticked(1) == row); /* one question per press */
         g_in_session = 0;
         char *tile = at(NULL, row);
-        assert(tile && !strcmp(*(char **)(tile + TILE_TITLE), "FPVOS"));
+        assert(tile && !strcmp(*(char **)(tile + TILE_TITLE), "WALKSNAIL"));
 
         /* no session: our row starts one, every other press goes on */
         g_posted = 0; g_set = -1;
         set(self, row);
-        assert(!strcmp(request(), "fpvos --last\n") && g_posted == 1 && g_set == -1);
+        assert(!strcmp(request(), "walksnail --last\n") && g_posted == 1 && g_set == -1);
         for (int i = 0; i < row; i++) { set(self, i); assert(g_set == i); }
         assert(access(g_leave, F_OK) != 0 && !*request());
 
@@ -93,7 +93,7 @@ int main(void) {
         assert(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0);
         g_posted = 0; g_set = -1;
         set(self, row); /* the list */
-        assert(!strcmp(request(), "fpvos\n") && g_posted == 1 && access(g_leave, F_OK) != 0);
+        assert(!strcmp(request(), "walksnail\n") && g_posted == 1 && access(g_leave, F_OK) != 0);
         set(self, 1); /* the UI's own aircraft: ends the session, and closes the menu */
         assert(unlink(g_leave) == 0 && g_posted == 2 && g_set == -1);
         set(self, 2); /* another one: DJI's setter closes it */

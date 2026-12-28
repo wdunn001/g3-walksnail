@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * rfic.c — Cold-boot AFE 247 MHz PLL + 4x RX ADC + AFE_TX2 gate + 780 MHz DSP PLL,
- * dual-port RFIC0/RFIC1 Band 4 (5470..5970 MHz) RX + TX-ready bring-up, per-port RC cal,
+ * rfic.c — Cold-boot AFE 247 MHz PLL + 4x RX ADC + 780 MHz DSP PLL,
+ * dual-port RFIC0/RFIC1 Band 4 (5470..5970 MHz) RX bring-up, per-port RC cal,
  * amt.bin flatness trims, independent 4-antenna gain control, and analog DCOC calibration.
  */
 #include "s2_cm7.h"
@@ -181,42 +181,10 @@ static int rfic_init_afe_clocks(void)
     }
     if (!locked) return 0;
 
-    /* Enable TX DAC channel clock gates (0x00a0..0x00ac) and cold-boot AFE_TX2 (0x48059600)
-     * analog bias around the global AFE bias enable (0x0200), then immediately power AFE_TX2
-     * back OFF so the TX DAC stays silent until an explicit timed TX burst. */
-    for (uint32_t ch = 0u; ch < 4u; ch++) {
-        S2_REG32(AFE_BASE + 0x00a0u + ch * 4u) = 1u;
-    }
-    S2_REG32(AFE_BASE + 0x1690u) = 0u;
-    S2_REG32(AFE_BASE + 0x1610u) = 1u;
+    /* Global AFE bias. The transmit DAC (0x48059600) and its clock gates are left as the reset has them: off. */
     S2_REG32(AFE_BASE + 0x0204u) = 0x0008u;
-    S2_REG32(AFE_BASE + 0x1640u) = 0u;
-    S2_REG32(AFE_BASE + 0x1644u) = 0u;
-    S2_REG32(AFE_BASE + 0x1648u) = 0u;
-    S2_REG32(AFE_BASE + 0x1618u) = 0u;
-    for (uint32_t off = 0x1620u; off <= 0x163cu; off += 4u) S2_REG32(AFE_BASE + off) = 0x0006u;
-    S2_REG32(AFE_BASE + 0x1694u) = 0u;
-    S2_REG32(AFE_BASE + 0x1600u) = 1u;
     S2_REG32(AFE_BASE + 0x0200u) = 0x0001u;
-    S2_REG32(AFE_BASE + 0x1614u) = 1u;
     rfic_delay_us(100u);
-    S2_REG32(AFE_BASE + 0x1604u) = 1u;
-    S2_REG32(AFE_BASE + 0x1608u) = 1u;
-    S2_REG32(AFE_BASE + 0x160cu) = 1u;
-    S2_REG32(AFE_BASE + 0x1688u) = 0u;
-    S2_REG32(AFE_BASE + 0x1680u) = 1u;
-    S2_REG32(AFE_BASE + 0x1684u) = 1u;
-    S2_REG32(AFE_BASE + 0x1618u) = 0u;
-    cm7_dsb();
-    /* Leave AFE_TX2 strictly powered down at idle. */
-    S2_REG32(AFE_BASE + 0x1684u) = 0u;
-    S2_REG32(AFE_BASE + 0x1680u) = 0u;
-    S2_REG32(AFE_BASE + 0x160cu) = 0u;
-    S2_REG32(AFE_BASE + 0x1608u) = 0u;
-    S2_REG32(AFE_BASE + 0x1604u) = 0u;
-    S2_REG32(AFE_BASE + 0x1614u) = 0u;
-    S2_REG32(AFE_BASE + 0x1600u) = 0u;
-    S2_REG32(AFE_BASE + 0x1610u) = 0u;
     cm7_dsb();
 
     for (size_t i = 0u; i < sizeof(rx_adc_pre) / sizeof(rx_adc_pre[0]); i++) {
@@ -303,8 +271,17 @@ static int rfic_spi_wait(const struct rfic_spi_port *spi, uint32_t bit)
     return 0;
 }
 
+/* Bank 0 has the transmit enables, 0x08 and 0x10 of chain 0 and 0x38 and 0x40 of chain 1: nothing but 0 goes there. */
+static uint8_t g_rfic_bank[2];
+
 static int rfic_spi_write(const struct rfic_spi_port *spi, uint8_t reg, uint8_t value)
 {
+    const uint32_t port = (spi->addr - RFIC_SPI_BASE) / RFIC_SPI_STRIDE;
+#ifdef WALK_SPI_TRACE
+    WALK_SPI_TRACE(port, reg, value);
+#endif
+    if (reg == 0x7cu) g_rfic_bank[port] = value;
+    if (g_rfic_bank[port] == 0u && (reg == 0x08u || reg == 0x10u || reg == 0x38u || reg == 0x40u) && value) return 0;
     S2_REG32(spi->addr + 0x10u) = SPI_CFG_WRITE;
     S2_REG32(spi->addr + 0x14u) = ((uint32_t)reg << 8) | value;
     int ok = rfic_spi_wait(spi, SPI_WRITE_DONE);
@@ -330,8 +307,8 @@ static int rfic_spi_read(const struct rfic_spi_port *spi, uint8_t reg, uint8_t *
     return 1;
 }
 
-/* Cold-boot RFIC soft-reset, bias/LDO wake, RX analog init, and TX-ready bank bias
- * (Bank 0 TX enables 0x08/0x10/0x38/0x40 strictly 0x00; TX output route 0x11/0x39 = 0x0b). */
+/* Cold-boot RFIC soft-reset, bias/LDO wake and RX analog init. The table is upstream's, which the silicon has run, with its
+ * bank bias for the transmit side left in; the enables (bank 0) are written 0 only. */
 static int rfic_cold_init(const struct rfic_spi_port *spi)
 {
     if (!rfic_spi_write(spi, 0x7du, 0x01u)) return 0;
@@ -367,7 +344,7 @@ static int rfic_cold_init(const struct rfic_spi_port *spi)
         0x3b10u, 0x3c08u, 0x3d08u, 0x3e08u, 0x3f08u,
         0x7824u, 0x7c04u, 0x44fbu,
         0x7c00u, 0x7800u,
-        /* TX banks 2/3/8/9 bias (Band-4 TX-ready; Bank 0 enables 0x10/0x38 stay 0x00!) */
+        /* banks 2/3/8/9 bias; bank 0 enables 0x10/0x38 stay 0x00 */
         0x78c3u, 0x7c02u, 0x4035u, 0x4269u, 0x4307u, 0x4422u, 0x46f3u, 0x470fu, 0x4b16u,
         0x7c00u, 0x7800u, 0x7c09u, 0x4402u, 0x7c02u, 0x4402u, 0x7c00u,
         /* RX baseband / TIA / filter bias defaults */
@@ -459,7 +436,7 @@ static void rx_adc_enable_lane(uint32_t lane, int enable)
     cm7_dsb();
 }
 
-/* Emergency unconditional TX-off on RFIC port 1 (5.8 GHz TX RFIC) + external FEM RX restore. */
+/* Writes the transmit chains of port 1 off, and the front end back to receive. */
 static void rfic_emergency_tx_off(void)
 {
     if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return;
@@ -511,9 +488,9 @@ static enum fpvos_l1c_status rfic_set_lpf(uint32_t lpf_mult, volatile uint32_t c
     return FPVOS_L1C_OK;
 }
 
-/* Tune one RFIC port (0 = ANT0/ANT1 RX, 1 = ANT2/ANT3 RX + 5.8 GHz TX ch0/ch1) to Band 4 LO.
+/* Tune one RFIC port (0 = ANT0/ANT1 RX, 1 = ANT2/ANT3 RX) to Band 4 LO.
  * Takes < 1.5 ms when already awake (fast channel retune without radio reload!). */
-static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, int tx_ready,
+static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask,
                                             uint32_t nf, const uint32_t pll_words[4],
                                             uint32_t lpf_mult, const uint8_t step_pair[2],
                                             uint32_t *rf_reg_check)
@@ -615,31 +592,17 @@ static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, i
         }
     }
 
-    /* 5. Band 4 5.8 GHz LNA resonators (banks 9 & 2) + Band 4 5.8 GHz TX bank prep (banks 3 & 8).
-     *    Bank 0 TX enables 0x10/0x38 remain strictly OFF (0x00) until timed MDM_SEQ0 TX bursts! */
-    const uint16_t lna_tx_prep[] = {
+    /* 5. Band 4 5.8 GHz LNA resonators (banks 9 & 2); banks 3 & 8 are zeroed, as upstream does before its own transmit setup. */
+    const uint16_t lna_prep[] = {
         0x7c09u, (uint16_t)(0x4500u | b9_45), 0x4101u,
         0x7c02u, (uint16_t)(0x4500u | b2_45), 0x4101u,
         0x7c03u, 0x4500u, 0x4100u,
         0x7c08u, 0x4500u, 0x4100u,
         0x7c00u,
     };
-    for (size_t i = 0u; i < sizeof(lna_tx_prep) / sizeof(lna_tx_prep[0]); i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(lna_tx_prep[i] >> 8), (uint8_t)(lna_tx_prep[i] & 0xffu))) {
+    for (size_t i = 0u; i < sizeof(lna_prep) / sizeof(lna_prep[0]); i++) {
+        if (!rfic_spi_write(&spi, (uint8_t)(lna_prep[i] >> 8), (uint8_t)(lna_prep[i] & 0xffu))) {
             return FPVOS_L1C_TIMEOUT;
-        }
-    }
-    if (tx_ready) {
-        /* Band 4 5.8 GHz TX bank 3 (ch0) & 8 (ch1) bias/LPF init (stock 5.8 GHz values; TX stays OFF). */
-        static const uint16_t tx_bank_seq[] = {
-            0x7c03u, 0x4269u, 0x4307u, 0x4422u, 0x46f3u, 0x470fu, 0x4b16u, 0x4064u,
-            0x7c08u, 0x4269u, 0x4307u, 0x4422u, 0x46f3u, 0x470fu, 0x4b16u, 0x4064u,
-            0x7c00u, 0x110bu, 0x1000u, 0x160fu, 0x390bu, 0x3800u, 0x3e0fu,
-        };
-        for (size_t i = 0u; i < sizeof(tx_bank_seq) / sizeof(tx_bank_seq[0]); i++) {
-            if (!rfic_spi_write(&spi, (uint8_t)(tx_bank_seq[i] >> 8), (uint8_t)(tx_bank_seq[i] & 0xffu))) {
-                return FPVOS_L1C_TIMEOUT;
-            }
         }
     }
     return FPVOS_L1C_OK;
@@ -682,14 +645,13 @@ static enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
         rx_adc_enable_lane(lane, (mask & (1u << lane)) ? 1 : 0);
     }
 
-    /* Always tune RFIC0 if ANT0/1 active, and ALWAYS tune RFIC1 (port 1) with TX banks ready
-     * because Goggles 3 5.8 GHz TX routes through TXDFE2 -> AFE_TX2 -> RFIC on SPI port 1! */
+    /* RFIC0 if ANT0/1 are on, RFIC1 always: upstream has not run with it off */
     enum fpvos_l1c_status st;
     if (mask & 0x03u) {
-        st = rfic_tune_port(0u, mask & 0x03u, 0, nf, pll_words, lpf_mult, &steps[0], &rf_chk[0]);
+        st = rfic_tune_port(0u, mask & 0x03u, nf, pll_words, lpf_mult, &steps[0], &rf_chk[0]);
         if (st != FPVOS_L1C_OK) return st;
     }
-    st = rfic_tune_port(1u, (mask >> 2) & 0x03u, 1, nf, pll_words, lpf_mult, &steps[2], &rf_chk[1]);
+    st = rfic_tune_port(1u, (mask >> 2) & 0x03u, nf, pll_words, lpf_mult, &steps[2], &rf_chk[1]);
     return st;
 }
 
@@ -878,199 +840,5 @@ static void rfic_stop_all(uint32_t ant_mask)
     }
     S2_REG32(RF_GPIO_BANK1) = 0u;
     S2_REG32(RF_GPIO_BANK2) &= ~0x00000014u;
-    cm7_dsb();
-}
-
-/* Apply Band 3/4/5 TX resonator tuning (ev 0x66, Banks 9/2/3/8) and RC-calibrated TX analog
- * LPF (ev 0x68, broadcast 0x78c3 Bank 2 reg 0x40) on RFIC1 (Port 1). Bank 0 TX enables
- * 0x10/0x38 remain strictly OFF (0x00). */
-static enum fpvos_l1c_status rfic_apply_tx_rf_cal(uint32_t tx_lane,
-                                                  const struct fpvos_tx_pwr_solution *sol,
-                                                  uint32_t lpf_mult, uint8_t *lpf_cap_out)
-{
-    if ((tx_lane != 2u && tx_lane != 3u) || !sol) return FPVOS_L1C_BAD_ARG;
-    if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return FPVOS_L1C_CLK_UNLOCKED;
-    struct rfic_spi_port spi = rfic_init_port(1u);
-    if (!g_rfic_awake[1]) {
-        if (!rfic_cold_init(&spi)) return FPVOS_L1C_TIMEOUT;
-        g_rfic_awake[1] = 1;
-    }
-    uint8_t tx_bank = (tx_lane == 2u) ? 0x03u : 0x08u;
-    uint32_t rc1 = (g_port_rc_valid & 0x02u) ? g_port_rc[1] : 16u;
-    uint8_t tx_cap = fpvos_tx_lpf_cap(rc1, lpf_mult ? lpf_mult : FPVOS_TX_LPF_MULT_10M);
-
-    const uint16_t seq[] = {
-        /* 1. Band 3/4/5 TX resonator (stock ev 0x66) */
-        0x7c09u, (uint16_t)(0x4560u | (sol->res_b9b2_45 & 0x1fu)), 0x4101u,
-        0x7c02u, (uint16_t)(0x4520u | (sol->res_b9b2_45 & 0x1fu)), 0x4101u,
-        (uint16_t)(0x7c00u | tx_bank), (uint16_t)(0x4500u | (sol->res_reg45 & 0x1fu)),
-        (uint16_t)(0x4100u | sol->res_reg41),
-        0x7c00u,
-        /* 2. RC-calibrated TX analog LPF (stock ev 0x68) */
-        0x78c3u, 0x7c02u, (uint16_t)(0x4000u | tx_cap), 0x7c00u, 0x7800u,
-        /* 3. Ensure normal TX output route and TX enables strictly OFF */
-        0x110bu, 0x390bu, 0x1000u, 0x3800u,
-    };
-    for (size_t i = 0u; i < sizeof(seq) / sizeof(seq[0]); i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(seq[i] >> 8), (uint8_t)(seq[i] & 0xffu))) {
-            return FPVOS_L1C_TIMEOUT;
-        }
-    }
-    if (lpf_cap_out) *lpf_cap_out = tx_cap;
-    return FPVOS_L1C_OK;
-}
-
-/* Zero-emission internal RFIC1 TX->RX loopback setup (external FEM Bank 1 HARD-HELD 0x00!).
- * When fast_retrigger != 0, only updates TX gain register 0x17/0x3f so RFIC1's /2 quadrature
- * LO divider phase stays locked across calibration steps. */
-static enum fpvos_l1c_status rfic_tx_loopback_enter(uint32_t tx_lane, uint8_t tx_gain_reg,
-                                                    int32_t rx_gain_db, uint32_t lo_khz,
-                                                    const uint32_t pll_words[4],
-                                                    int fast_retrigger, uint32_t *fem_b1_out)
-{
-    if (tx_lane != 2u && tx_lane != 3u) return FPVOS_L1C_BAD_ARG;
-    if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) {
-        if (!rfic_init_afe_clocks()) return FPVOS_L1C_CLK_UNLOCKED;
-    }
-    /* SAFETY: Strictly force ALL external 5.8 GHz FEM PAs & LNAs OFF (0x5200c814 = 0x00)! */
-    S2_REG32(0x5200c868u) = 0u;
-    S2_REG32(0x5200c86cu) = 0u;
-    S2_REG32(0x5200c870u) = 0u;
-    S2_REG32(RF_GPIO_BANK1) = 0u;
-    S2_REG32(RF_GPIO_BANK2) = 0u;
-    S2_REG32(0x5200c82cu) = 0x000000f0u;
-    cm7_dsb();
-
-    struct rfic_spi_port spi = rfic_init_port(1u);
-    uint32_t ch = tx_lane - 2u;
-    uint8_t reg_tx_gain = ch ? 0x3fu : 0x17u;
-
-    if (fast_retrigger && g_rfic_awake[1]) {
-        if (!rfic_spi_write(&spi, 0x7cu, 0x00u) ||
-            !rfic_spi_write(&spi, reg_tx_gain, tx_gain_reg)) return FPVOS_L1C_TIMEOUT;
-        S2_REG32(RF_GPIO_BANK1) = 0u;
-        cm7_dsb();
-        if (fem_b1_out) *fem_b1_out = S2_REG32(RF_GPIO_BANK1);
-        return FPVOS_L1C_OK;
-    }
-
-    if (!g_rfic_awake[1]) {
-        if (!rfic_cold_init(&spi)) return FPVOS_L1C_TIMEOUT;
-        g_rfic_awake[1] = 1;
-    }
-    rx_adc_enable_lane(2u, 1);
-    rx_adc_enable_lane(3u, 1);
-
-    /* Ensure RX front-end tanks (banks 4..7) & TX bank 3/8 biases are initialized (matches rfic_tune_port). */
-    uint32_t f_mhz = (lo_khz + 500u) / 1000u;
-    uint32_t nf = (f_mhz >= 3186u) ? (f_mhz - 3186u) : 2653u;
-    const struct fpvos_band4_rf_cal rf = fpvos_l1c_band4_rf_lookup(nf);
-    const uint8_t b74_41 = (uint8_t)(0x03u | ((uint32_t)rf.rxfe_t0 << 3));
-    const uint8_t b56_41 = (uint8_t)(0x04u | (((uint32_t)rf.rxfe_t12 & 0x0fu) << 3));
-    const uint8_t b56_47 = (uint8_t)(0x04u | (((uint32_t)rf.rxfe_t12 >> 4) << 4));
-    const uint16_t fe_prep[] = {
-        0x7c07u, (uint16_t)(0x4100u | b74_41), 0x4764u,
-        0x7c04u, (uint16_t)(0x4100u | b74_41), 0x4764u,
-        0x7c05u, (uint16_t)(0x4100u | b56_41), (uint16_t)(0x4700u | b56_47),
-        0x7c06u, (uint16_t)(0x4100u | b56_41), (uint16_t)(0x4700u | b56_47),
-        0x7c03u, 0x4269u, 0x4307u, 0x4422u, 0x46f3u, 0x470fu, 0x4b16u, 0x4064u,
-        0x7c08u, 0x4269u, 0x4307u, 0x4422u, 0x46f3u, 0x470fu, 0x4b16u, 0x4064u,
-        0x7c00u,
-    };
-    for (size_t i = 0u; i < sizeof(fe_prep) / sizeof(fe_prep[0]); i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(fe_prep[i] >> 8), (uint8_t)(fe_prep[i] & 0xffu))) {
-            return FPVOS_L1C_TIMEOUT;
-        }
-    }
-
-    /* TX+RX loopback PLL distribution (B0 0x01=0x1f, 0x00=0x1f, B1 loopback distribution). */
-    static const uint16_t pll_txrx[] = {
-        0x7c01u, 0x4006u, 0x4681u, 0x4801u, 0x4912u, 0x5603u, 0x5800u, 0x5cbbu, 0x5d29u,
-        0x7c00u, 0x0000u,
-    };
-    for (size_t i = 0u; i < sizeof(pll_txrx) / sizeof(pll_txrx[0]); i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(pll_txrx[i] >> 8), (uint8_t)(pll_txrx[i] & 0xffu))) {
-            return FPVOS_L1C_TIMEOUT;
-        }
-    }
-    for (unsigned i = 0u; i < 4u; i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(pll_words[i] >> 8), (uint8_t)(pll_words[i] & 0xffu))) {
-            return FPVOS_L1C_TIMEOUT;
-        }
-    }
-    if (!rfic_spi_write(&spi, 0x01u, 0x1fu)) return FPVOS_L1C_TIMEOUT;
-    rfic_delay_us(300u);
-    if (!rfic_spi_write(&spi, 0x00u, 0x1fu)) return FPVOS_L1C_TIMEOUT;
-    rfic_delay_us(100u);
-
-    uint8_t res45 = 0u, res41 = 0u, res_b9b2 = 0x06u;
-    fpvos_tx_resonator_lookup(lo_khz, &res45, &res41, &res_b9b2);
-    uint32_t rc1 = (g_port_rc_valid & 0x02u) ? g_port_rc[1] : 16u;
-    uint8_t tx_cap = fpvos_tx_lpf_cap(rc1, FPVOS_TX_LPF_MULT_33M);
-    uint8_t rx_gain_reg = fpvos_l1c_gain_lut_byte(fpvos_l1c_gain_db_to_step(rx_gain_db, 0));
-    uint8_t tx_bank     = ch ? 0x08u : 0x03u;
-    uint8_t rx_bank     = ch ? 0x06u : 0x05u;
-    uint8_t reg_tx_en   = ch ? 0x38u : 0x10u;
-    uint8_t reg_tx_11   = ch ? 0x39u : 0x11u;
-    uint8_t reg_tx_12   = ch ? 0x3au : 0x12u;
-    uint8_t reg_tx_16   = ch ? 0x3eu : 0x16u;
-    uint8_t reg_rx_en   = ch ? 0x28u : 0x20u;
-    uint8_t reg_rx_lat  = ch ? 0x29u : 0x21u;
-    uint8_t reg_rx_mode = ch ? 0x2cu : 0x24u;
-    uint8_t reg_rx_gain = ch ? 0x2du : 0x25u;
-
-    const uint16_t lb_seq[] = {
-        /* RC-calibrated RX & TX LPFs */
-        0x78c3u, 0x7c02u, (uint16_t)(0x4000u | tx_cap), 0x7c00u, 0x7800u,
-        /* Band 4 TX resonator */
-        0x7c09u, (uint16_t)(0x4560u | (res_b9b2 & 0x1fu)), 0x4101u,
-        0x7c02u, (uint16_t)(0x4520u | (res_b9b2 & 0x1fu)), 0x4101u,
-        (uint16_t)(0x7c00u | tx_bank), (uint16_t)(0x4500u | (res45 & 0x1fu)),
-        (uint16_t)(0x4100u | res41), 0x7c00u,
-        /* Internal RFIC1 TX->RX loopback (0x11/0x39 = 0x4b, normal RX latch 0x24/0x2c = 0x0b) */
-        (uint16_t)(((uint16_t)reg_rx_mode << 8) | 0x08u),
-        (uint16_t)(0x7c00u | rx_bank), 0x44fdu, 0x7c00u,
-        (uint16_t)(((uint16_t)reg_rx_en << 8) | 0x01u),
-        (uint16_t)(((uint16_t)reg_tx_12 << 8) | 0x70u),
-        (uint16_t)(((uint16_t)reg_tx_11 << 8) | 0x4bu),
-        (uint16_t)(((uint16_t)reg_tx_en << 8) | 0x06u),
-        (uint16_t)(((uint16_t)reg_rx_lat << 8) | 0x60u),
-        (uint16_t)(((uint16_t)reg_tx_gain << 8) | tx_gain_reg),
-        (uint16_t)(((uint16_t)reg_tx_16 << 8) | 0x0fu),
-        (uint16_t)(((uint16_t)reg_tx_en << 8) | 0x07u),
-        (uint16_t)(((uint16_t)reg_tx_16 << 8) | 0x6bu),
-        (uint16_t)(((uint16_t)reg_rx_gain << 8) | rx_gain_reg),
-        (uint16_t)(((uint16_t)reg_rx_mode << 8) | 0x0bu),
-        (uint16_t)(((uint16_t)reg_rx_lat << 8) | 0x7du),
-        (uint16_t)(((uint16_t)reg_rx_lat << 8) | 0x7cu),
-    };
-    if (!rfic_write_lpf(&spi, 1u, FPVOS_L1C_LPF_MULT_33M)) return FPVOS_L1C_TIMEOUT;
-    for (size_t i = 0u; i < sizeof(lb_seq) / sizeof(lb_seq[0]); i++) {
-        if (!rfic_spi_write(&spi, (uint8_t)(lb_seq[i] >> 8), (uint8_t)(lb_seq[i] & 0xffu))) {
-            return FPVOS_L1C_TIMEOUT;
-        }
-    }
-
-    S2_REG32(RF_GPIO_BANK1) = 0u;
-    cm7_dsb();
-    if (fem_b1_out) *fem_b1_out = S2_REG32(RF_GPIO_BANK1);
-    return FPVOS_L1C_OK;
-}
-
-static void rfic_tx_loopback_exit(void)
-{
-    S2_REG32(RF_GPIO_BANK1) = 0u;
-    cm7_dsb();
-    if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return;
-    struct rfic_spi_port spi = rfic_init_port(1u);
-    static const uint16_t exit_seq[] = {
-        0x7c00u, 0x1000u, 0x3800u, 0x160fu, 0x3e0fu, 0x110bu, 0x390bu,
-        0x217cu, 0x297cu,
-        0x7c03u, 0x7200u, 0x7c08u, 0x7200u, 0x7c00u,
-    };
-    for (size_t i = 0u; i < sizeof(exit_seq) / sizeof(exit_seq[0]); i++) {
-        (void)rfic_spi_write(&spi, (uint8_t)(exit_seq[i] >> 8), (uint8_t)(exit_seq[i] & 0xffu));
-    }
-    S2_REG32(RF_GPIO_BANK1) = 0u;
     cm7_dsb();
 }

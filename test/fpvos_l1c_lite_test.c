@@ -1,7 +1,6 @@
 /*
  * fpvos_l1c_lite_test.c — Host unit tests for standalone L1C Band 4 PLL/RF/LPF,
- * RXDFE rate & dump-tag configuration, amt.bin trim decoding, TXDFE2 flush builder,
- * standalone RFC sanitizer, and TX safety gates (include/fpvos_l1c_lite.h).
+ * RXDFE rate & dump-tag configuration, amt.bin trim decoding, RX power helpers and FEM bypass (include/fpvos_l1c_lite.h).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -9,10 +8,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "ar8030_tx.h"
+#include "fpvos_channels.h"
 #include "fpvos_l1c_lite.h"
-#include "open8030_mac.h"
-#include "tg_fpvos_contract.h"
+#include "tg_walksnail_contract.h"
 
 _Static_assert((uint32_t)TG_S2DSP_L1C_ITCM_GLOBAL == 0x71000000u, "l1c_itcm_global");
 _Static_assert((uint32_t)TG_S2DSP_L1C_DTCM_GLOBAL == FPVOS_L1C_MBOX_GLOBAL, "l1c_dtcm_global");
@@ -27,7 +25,6 @@ _Static_assert((uint32_t)TG_S2DSP_L1C_SYS_GATE1 == 0x40001080u, "l1c_sys_gate1")
 _Static_assert((uint32_t)TG_S2DSP_L1C_RST_CLR == 0x50013138u, "l1c_rst_clr");
 _Static_assert((uint32_t)TG_S2DSP_L1C_RST_SET == 0x5001313cu, "l1c_rst_set");
 _Static_assert((uint32_t)TG_S2DSP_L1C_RST_STAT == 0x50013140u, "l1c_rst_stat");
-_Static_assert((uint32_t)TG_S2DSP_L1C_LITE_RFC_LATENCY_TICKS == 40u, "l1c_lite_rfc_latency_ticks");
 
 static int g_fail;
 #define CHECK(c)                                                                  \
@@ -45,13 +42,10 @@ static void test_band4_pll_all_channels(void) {
     CHECK(div == 49u && frac == 0x1989cbu);
     CHECK(w[0] == 0x0731u && w[1] == 0x0664u && w[2] == 0x0589u && w[3] == 0x04cbu);
 
-    /* All 42 fpvOS channels (5470..5970 MHz) must lock with valid Band 4 PLL + RF cal tables. */
-    uint32_t checked = 0u;
-    for (uint8_t ch = 0u; ch < OPEN8030_CHANNEL_COUNT; ch++) {
-        uint32_t freq_khz = open8030_channel_freq_khz(ch);
-        if (freq_khz < 5470000u || freq_khz > 5969000u) continue;
-        uint32_t lo_khz = freq_khz + 500u;
-        uint32_t nf = (freq_khz / 1000u) - 3186u;
+    /* Every channel of the list must lock with valid Band 4 PLL + RF cal tables. */
+    for (int ch = 0; ch < FPVOS_NCH; ch++) {
+        uint32_t lo_khz = (uint32_t)FPVOS_CH[ch].mhz * 1000u + 500u;
+        uint32_t nf = (uint32_t)FPVOS_CH[ch].mhz - 3186u;
         CHECK(nf >= FPVOS_L1C_BAND4_NF_MIN && nf <= FPVOS_L1C_BAND4_NF_MAX);
         CHECK(fpvos_l1c_band4_pll(lo_khz, 0, &div, &frac, w) == 0);
         CHECK(div >= 40u && div <= 60u && (frac & 1u) == 1u && frac < FPVOS_L1C_PLL_FRAC_ONE);
@@ -60,11 +54,8 @@ static void test_band4_pll_all_channels(void) {
         struct fpvos_band4_rf_cal rf = fpvos_l1c_band4_rf_lookup(nf);
         CHECK(rf.b1_40 >= 0x04u && rf.b1_40 <= 0x0eu);
         CHECK(rf.lna_5g >= 0x03u && rf.lna_5g <= 0x10u);
-        uint8_t b1_46 = fpvos_l1c_band4_b1_46(nf);
-        CHECK((b1_46 & 0x80u) == 0x80u);
-        checked++;
+        CHECK((fpvos_l1c_band4_b1_46(nf) & 0x80u) == 0x80u);
     }
-    CHECK(checked == 14u);
 
     /* Dense sweep across the entire 5470..5969 MHz Band 4 span (every 10 MHz) */
     for (uint32_t mhz = 5470u; mhz <= 5960u; mhz += 10u) {
@@ -174,75 +165,11 @@ static void test_rxdfe_rates_and_tags(void) {
     CHECK(fpvos_l1c_lane_dump_tag(3u, 0x0fu) == 0x7800003cu);
 }
 
-static void test_txdfe_flush_rfc_and_safety(void) {
-    /* TXDFE2 flush descriptor builder */
-    uint32_t d0[AR8030_S2_TXDFE_DESC_WORDS], d1[AR8030_S2_TXDFE_DESC_WORDS];
-    CHECK(ar8030_s2_build_txdfe_desc(AR8030_S2_TXDFE_DMA_BASE, 10240u, 0x50u, d0) == 0);
-    fpvos_l1c_txdfe_build_flush(d0, d1);
-    CHECK(((d1[1] >> 14) & 0x3ffu) == 1u);               /* 1-symbol flush */
-    CHECK((d1[9] & ((1u << 31) | (1u << 15))) == 0u);    /* burst_en=0, dma=0 */
-    CHECK(((d1[11] >> 12) & 0xfffu) == 0x16u);           /* end-of-burst tail */
-    CHECK((d1[28] & (1u << 28)) == 0u);                  /* report_en=0 */
-    CHECK((d1[35] & 0x3ffffu) == 1024u);                 /* 1024-sample flush count */
-    CHECK((d1[35] >> 24) == (d0[35] >> 24));             /* seq tag preserved */
-
-    /* Standalone RFC sanitizer replaces stock 0x383c0028 strobe with 0x00000028 wait */
-    ar8030_s2_rfc_tx_prog prog;
-    ar8030_s2_rfc_tx_fe_opts fe;
-    memset(&fe, 0, sizeof fe);
-    fe.fem_bank1_en = 1u; fe.fem_bank1_tx = 0x57u; fe.fem_bank1_rx = 0x4bu;
-    fe.fem_bank2_en = 1u; fe.fem_bank2_tx = 0x01u; fe.fem_bank2_rx = 0x02u;
-    fe.rx_mute = 1u;
-    uint32_t b_ticks = ar8030_s2_txdfe_burst_ticks(10240u);
-    CHECK(b_ticks > 0u && b_ticks <= FPVOS_L1C_MAX_BURST_TICKS);
-    CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, 1u, 0x15u, 0x20u, b_ticks, &fe, &prog) == 0);
-    /* Burst exceeding 2.000 ms hard cap must be rejected */
-    uint32_t over_ticks = ar8030_s2_txdfe_burst_ticks_at(10240u, 5600000.0);
-    CHECK(over_ticks > FPVOS_L1C_MAX_BURST_TICKS);
-    CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, 1u, 0x15u, 0x20u, over_ticks, &fe, &prog) != 0);
-    /* Rebuild valid program after rejected check */
-    CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, 1u, 0x15u, 0x20u, b_ticks, &fe, &prog) == 0);
-
-    uint32_t san[32];
-    fpvos_l1c_rfc_prepare_standalone(prog.desc_words, prog.desc_count, san);
-    CHECK(prog.desc_words[0] == 0x383c0028u);
-    CHECK(san[0] == 0x00000028u);
-    CHECK(memcmp(&san[1], &prog.desc_words[1], (prog.desc_count - 1u) * 4u) == 0);
-
-    /* Pipeline latency mapping */
-    CHECK(fpvos_l1c_sched_pipe_lead(125740u + 5280u) == 2860u + 5280u);
-    CHECK(fpvos_l1c_sched_pipe_lead(2860u + 5280u) == 2860u + 5280u);
-
-    /* Defense-in-depth TX safety gate */
-    CHECK(fpvos_l1c_tx_safety_check(prog.spi_words, prog.spi_count, prog.desc_count, b_ticks) == 1);
-    CHECK(fpvos_l1c_tx_safety_check(prog.spi_words, prog.spi_count, prog.desc_count, 0u) == 0);
-    CHECK(fpvos_l1c_tx_safety_check(prog.spi_words, prog.spi_count, prog.desc_count, FPVOS_L1C_MAX_BURST_TICKS + 1u) == 0);
-
-    /* Tampering with gain above 0x15 must fail L1C's own safety check */
-    uint32_t bad_spi[64];
-    memcpy(bad_spi, prog.spi_words, prog.spi_count * 4u);
-    for (uint32_t i = 0u; i < prog.spi_count; i++) {
-        if ((bad_spi[i] >> 8) == 0x17u) bad_spi[i] = 0x1716u; /* 0x16 > 0x15 */
-    }
-    CHECK(fpvos_l1c_tx_safety_check(bad_spi, prog.spi_count, prog.desc_count, b_ticks) == 0);
-
-    /* Truncating TX-off tail must fail L1C's own safety check */
-    CHECK(fpvos_l1c_tx_safety_check(prog.spi_words, 6u, prog.desc_count, b_ticks) == 0);
-
+static void test_mbox_power_and_fem(void) {
     /* Standalone IQ_RING 12-bit mean I^2+Q^2 power helpers (16-bit & 8-bit modes + saturation) */
     CHECK(offsetof(struct fpvos_l1c_mbox, rx_power) == 0xb0u);
     CHECK(offsetof(struct fpvos_l1c_mbox, door2_en) == 0xc0u);
     CHECK(sizeof(struct fpvos_l1c_mbox) <= 0x100u);
-    CHECK(sizeof(struct fpvos_l1c_tx_tlm) == 64u);
-    CHECK(FPVOS_L1C_TX_TLM_GLOBAL == 0x71200100u);
-    /* Calibrated L1C safety gate accepts solved RFIC gain > 0x15 up to 0x6f, still enforcing TX-off tail */
-    uint32_t solved_spi[64];
-    memcpy(solved_spi, prog.spi_words, prog.spi_count * 4u);
-    CHECK(fpvos_sched_spi_patch_gain(solved_spi, prog.spi_count, 0x55u) >= 1u);
-    CHECK(fpvos_l1c_tx_safety_check(solved_spi, prog.spi_count, prog.desc_count, b_ticks) == 0);
-    CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, prog.desc_words, prog.desc_count, b_ticks, 0x55u) == 1);
-    CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, prog.desc_words, prog.desc_count, b_ticks, 0x54u) == 0);
-
     /* RXDFE d[34] +6 dB/step saturating shifter, Door 2 planar 16-bit helpers, & HW power mask */
     CHECK(fpvos_l1c_rxdfe_d34(0u) == 0x80000400u);
     CHECK(fpvos_l1c_rxdfe_d34(FPVOS_L1C_RXDFE_D34_SHIFT_4ANT) == 0x80020400u);
@@ -289,32 +216,13 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_vstep_to_lut(23u, -2, 0u) == 12u); /* amt.bin trim + bypass comp */
     CHECK(fpvos_l1c_vstep_to_lut(43u, 0, 0u) == 34u);
     CHECK(fpvos_l1c_vstep_to_lut(0u, -5, 1u) == 0u);
-    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass across TX and passes safety check */
-    uint32_t byp_desc[32];
-    memcpy(byp_desc, prog.desc_words, prog.desc_count * 4u);
-    fpvos_l1c_rfc_patch_fem_rx(byp_desc, prog.desc_count, 0xd8u);
-    CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, byp_desc, prog.desc_count, b_ticks, 0x55u) == 1);
-    int saw_byp_rx = 0;
-    for (uint32_t i = 0u; i < prog.desc_count; i++) {
-        if ((byp_desc[i] >> 24) == 0x29u && ((byp_desc[i] >> 16) & 0xffu) == 0xd8u) saw_byp_rx = 1;
-    }
-    CHECK(saw_byp_rx == 1);
-
-    /* TXDFE2 64-tap raised-cosine ramp LUT: monotonic 0x7ff -> 0x000, symmetric */
-    CHECK(fpvos_l1c_tx_ramp_tap(0u) == 0x7ffu);
-    CHECK(fpvos_l1c_tx_ramp_tap(63u) == 0u);
-    CHECK(fpvos_l1c_tx_ramp_tap(64u) == 0u);
-    for (uint32_t i = 0u; i < 63u; i++) {
-        CHECK(fpvos_l1c_tx_ramp_tap(i) >= fpvos_l1c_tx_ramp_tap(i + 1u));
-        CHECK(fpvos_l1c_tx_ramp_tap(i) + fpvos_l1c_tx_ramp_tap(63u - i) == 0x7ffu);
-    }
 }
 
 int main(void) {
     test_band4_pll_all_channels();
     test_gain_and_amt_trims();
     test_rxdfe_rates_and_tags();
-    test_txdfe_flush_rfc_and_safety();
+    test_mbox_power_and_fem();
     if (g_fail) {
         fprintf(stderr, "fpvos_l1c_lite_test: %d failure(s)\n", g_fail);
         return 1;

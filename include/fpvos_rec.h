@@ -19,8 +19,8 @@ enum { FPVOS_ARMED_LOST = -1, FPVOS_ARMED_NO = 0, FPVOS_ARMED_YES = 1, FPVOS_ARM
 #define FPVOS_ARMED_QUIET_MS  6000      /* the receiver itself gives up after 5 s */
 #define FPVOS_ARMED_SETTLE_US 1000000u  /* the setting comes in another report than the power: that one may still be the old one */
 
-/* fpvos_view: the air unit does not say it, but it leaves low power when its flight controller is armed, if it is set to
- * (ar8030_air_report). `since`: when that setting was first seen, 0 at first. */
+/* walksnail_view: the air unit does not say it, but it leaves low power when its flight controller is armed, if it is set to
+ * (upstream's air unit report). `since`: when that setting was first seen, 0 at first. */
 static inline int fpvos_armed(uint64_t *since, int low_power, int low_setting, uint64_t now) {
     if (low_setting != 1) *since = 0;
     else if (!*since) *since = now;

@@ -1,5 +1,5 @@
 /*
- * fpvos_osd_test.c — an OSD screen on its way into DJI's overlay: the socket between fpvos_view and the preload, and
+ * fpvos_osd_test.c — an OSD screen on its way into DJI's overlay: the socket between walksnail_view and the preload, and
  * the events for DisplayPortProcess, taken by a stand-in with the rules of the stock one (fw 01.00.1600).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -109,27 +109,24 @@ static int bound(const char *path) {
 static ssize_t take(int s, fpvos_osd_msg *m) { return recv(s, m, sizeof *m, MSG_DONTWAIT); }
 
 static void test_link(void) {
-    char root[] = "/tmp/fpvos_osd_XXXXXX", dir[64], path[80];
+    char root[] = "/tmp/walk_osd_XXXXXX", dir[64], path[80];
     assert(mkdtemp(root));
-    snprintf(dir, sizeof dir, "%s/fpvos", root);
+    snprintf(dir, sizeof dir, "%s/walksnail", root);
     snprintf(path, sizeof path, "%s/" TG_OSD_UI_SOCKET_FILE, dir);
     assert(mkdir(dir, 0700) == 0);
 
     static fpvos_osd_link l;
     static fpvos_osd_msg m;
-    static ar8030_osd_screen s;
+    static walk_osd_screen s;
     s.cell[2][5] = 'F';
     s.attr[2][5] = 0x42; /* blinking, page 2 */
     assert(fpvos_osd_link_open(&l, root) == 0);
     fpvos_osd_link_screen(&l, &s);           /* nobody there */
-    assert(fpvos_osd_link_say(&l, 3, 200) == 0);
     assert(fpvos_osd_link_tick(&l, 3192, 80) == 0);
 
     int in = bound(path);
     assert(fpvos_osd_link_tick(&l, 3192, 80) == 0);    /* there, but had no screen */
     assert(take(in, &m) < 0);
-    assert(fpvos_osd_link_say(&l, 3, 200) == 1);       /* a message goes without */
-    assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_SAY && m.kbps == 3 && m.quality == 200);
     assert(fpvos_osd_link_armed(&l, -1) == 1);         /* so does this */
     assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_ARMED && m.kbps == -1);
     fpvos_osd_link_screen(&l, &s);

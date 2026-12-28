@@ -509,7 +509,7 @@ static inline uint32_t s2_dwc3_build_str_desc(uint8_t *out, uint8_t idx)
     }
     const char *s = "S2FPV001";
     if (idx == 1u) s = "tinkerglass";
-    else if (idx == 2u) s = "Sparrow2 fpvOS USB3";
+    else if (idx == 2u) s = "Sparrow2 Walk USB3";
     uint32_t n = 0u;
     while (s[n] != '\0' && n < 32u) {
         out[2u + n * 2u]      = (uint8_t)s[n];

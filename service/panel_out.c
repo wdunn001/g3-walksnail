@@ -73,7 +73,7 @@ static int guard_start(panel_out *p) {
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) return -1;
     (void)fcntl(fd[1], F_SETFD, FD_CLOEXEC);
-    char *const argv[] = { (char *)"fpvos_view", (char *)"panel-guard", NULL };
+    char *const argv[] = { (char *)"walksnail_view", (char *)"panel-guard", NULL };
     char *envp[128]; /* as ours, for the libraries' path, but never the preload */
     int n = 0;
     for (char **e = environ; e && *e && n < 127; e++) if (strncmp(*e, "LD_PRELOAD=", 11) != 0) envp[n++] = *e;
