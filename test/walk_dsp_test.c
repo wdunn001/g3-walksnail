@@ -15,22 +15,24 @@ enum { PERIOD = 160452, FIRST = 30000 /* the start signal's place in a period */
 typedef struct { avatar_mod mod; uint8_t (*air)[8]; sim_burst b; } signal_t;
 static signal_t g_sig[2];
 static uint64_t g_begin, g_change; /* from that sample on the second one */
-static void make(signal_t *s, avatar_mod m, double snr, uint64_t seed) {
+static void make_off(signal_t *s, avatar_mod m, int ports, double snr, double carrier, double ppm, uint64_t seed) {
     static cpx *out[2];
     static avatar_ci16 *x[4];
     for (int q = 0; q < 2 && !out[q]; q++) out[q] = calloc(AVATAR_BURST, sizeof **out);
     for (int a = 0; a < 4 && !x[a]; a++) x[a] = calloc(PERIOD, sizeof **x);
     sim_rng rng = { seed, 0, 0 };
-    s->mod = s->b.mod = m, s->b.ports = 1;
+    s->mod = s->b.mod = m, s->b.ports = ports;
     sim_random(&s->b, &rng);
     sim_send(&s->b, &rng, out);
     sim_path way;
     sim_path_plain(&way, snr);
-    way.at = FIRST, way.carrier_hz = 1500;
-    sim_receive(&way, 1, out, &rng, 4, x, PERIOD);
+    way.at = FIRST, way.carrier_hz = carrier, way.ppm = ppm;
+    sim_receive(&way, ports, out, &rng, 4, x, PERIOD);
+    free(s->air);
     s->air = malloc(PERIOD * sizeof *s->air);
     for (int i = 0; i < PERIOD; i++) for (int a = 0; a < 4; a++) s->air[i][2 * a] = (uint8_t)(int8_t)(x[a][i].i >> 4), s->air[i][2 * a + 1] = (uint8_t)(int8_t)(x[a][i].q >> 4);
 }
+static void make(signal_t *s, avatar_mod m, double snr, uint64_t seed) { make_off(s, m, 1, snr, 1500, 0, seed); }
 static const signal_t *at_time(uint64_t s) { return &g_sig[g_change && s >= g_change]; }
 static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
     for (uint32_t i = 0; i < n; i++) memcpy(out[i], at_time(sample + i)->air[(sample + i - g_begin) % PERIOD], 8);
@@ -176,6 +178,31 @@ int main(void) {
         if (slow >= 30) assert(g.flags & (WALK_B_DROPPED | WALK_B_LATE));
         before = g.right;
     }
+
+    /* a clock 40 ppm off, 64QAM from two ports: what one burst tells of the clock is good for the next, or the first block of each has no use of it */
+    make_off(&g_sig[0], AVATAR_QAM64, 2, 28, 1500, 40, 3);
+    fresh();
+    model_stage(0);
+    walk_plan two = plan;
+    two.pick = 2u | (both | WALK_DSP_TWO) << 8;
+    order(WALK_OP_START, &two);
+    sim_run(20u * PERIOD);
+    say("two ports, clock 40 ppm off");
+    assert(g.is == WALK_DSP_IS_ON && g.windows + 1u >= usual && g.right >= g.words * 95u / 100u);
+
+    /* a carrier further off than the start signal's three responses reach: the C receiver finds it to 76 kHz */
+    for (int k = -70; k <= 70; k += 35) {
+        char name[40];
+        make_off(&g_sig[0], AVATAR_QAM64, 1, 27, 1e3 * k, 0, 3);
+        fresh();
+        model_stage(0);
+        order(WALK_OP_START, &plan);
+        sim_run(20u * PERIOD);
+        snprintf(name, sizeof name, "carrier %d kHz off", k);
+        say(name);
+        assert(g.is == WALK_DSP_IS_ON && g.right >= (g.windows - 3u) * 192u);
+    }
+    make(&g_sig[0], AVATAR_QAM64, 27, 3);
 
     /* STOP while a job runs, and START again: what the old job leaves is nobody's */
     fresh();
