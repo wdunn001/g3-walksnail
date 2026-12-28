@@ -192,8 +192,8 @@ So by these numbers QPSK and 16QAM fit with room, and 64QAM fits if words need f
 follower has not yet found the sender's clock in the first block, whose words then need 4 passes, and there is no time for that. **The next bursts begin with the clock of the last one that had a
 right word** (`eng_learn()`), so this happens once. In `walk_dsp_test`, 16 bursts at 40 ppm had 1447 of 3072 words without it and 2972 with it. What stays short of time is in `docs/sitl.md`.
 
-**The carrier.** `RESPOND` sees 33 kHz to either side. After 4 bursts in a row without a start signal, or at once if none was ever read, the AP looks 3 steps higher in the next burst, then 3 lower,
-then in the middle again. So it finds what the C receiver finds, to 76 kHz, one or two bursts later.
+**The carrier.** `RESPOND` sees 33 kHz to either side. If the start signal is not there, the AP runs `START` and `RESPOND` again on the same burst, 3 steps higher and then 3 lower, and stays where it was found.
+So it finds what the C receiver finds, to 76 kHz, and loses no burst by it.
 
 ## Checks of the image
 

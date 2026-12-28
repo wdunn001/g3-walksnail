@@ -156,8 +156,7 @@ int walk_link_open(walk_link *l, uint32_t format, uint32_t pick, const walk_rece
 }
 
 static void samples_again(walk_link *l) {
-    l->track.plan.pick = walk_plan_pick(l->track.plan.pick);
-    l->track.plan.id++;
+    walk_track_pick(&l->track, walk_plan_pick(l->track.plan.pick));
     l->dsp_bad = 0;
 }
 
@@ -235,8 +234,7 @@ int walk_link_window(walk_link *l, const walk_window *w) {
         l->dsp_state != WALK_DSP_IS_ABSENT && l->dsp_state != WALK_DSP_IS_DEAD) {
         const uint32_t how = l->ops->dsp_how(l->rx);
         if (how) {
-            l->track.plan.pick |= (how | WALK_DSP_ANT(best_antenna(l, format, pick, n)) | WALK_DSP_ONLY) << 8;
-            l->track.plan.id++;
+            walk_track_pick(&l->track, l->track.plan.pick | (how | WALK_DSP_ANT(best_antenna(l, format, pick, n)) | WALK_DSP_ONLY) << 8);
             l->dsp_bad = 0;
             changed = 1;
         }

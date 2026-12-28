@@ -41,7 +41,7 @@ static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
 static walk_parser g_p;
 static walk_window g_w;
 static struct { uint32_t windows, blocks, right, wrong, words, flags, is, skipped, answers, only; int behind; } g;
-static uint32_t g_stop_when;
+static uint32_t g_stop_when, g_dsp_from; /* that window on, the link uses the DSP */
 static void order(uint32_t op, const walk_plan *p) {
     uint32_t m[4 + sizeof *p / 4u] = { FPVS_MAGIC, FPVS_CMD_STREAM, op, p ? (uint32_t)sizeof *p : 0u };
     if (p) memcpy(m + 4, p, sizeof *p);
@@ -78,6 +78,7 @@ static void host(const uint8_t *data, size_t n) {
         count();
         g_log[(g.windows - 1u) % 199u] = (char)('0' + (g_w.head.w[WALK_H_FORMAT] >> 16 & 3u));
         g.only += (g_w.head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY) != 0u;
+        if (g_dsp_from && g.windows == g_dsp_from) g_link->use_dsp = 1;
         if (g_link && walk_link_window(g_link, &g_w)) order(WALK_OP_PLAN, &g_link->track.plan);
         if (g_stop_when && g.windows == g_stop_when) order(WALK_OP_STOP, NULL);
     }
@@ -200,7 +201,7 @@ int main(void) {
         sim_run(20u * PERIOD);
         snprintf(name, sizeof name, "carrier %d kHz off", k);
         say(name);
-        assert(g.is == WALK_DSP_IS_ON && g.right >= (g.windows - 3u) * 192u);
+        assert(g.is == WALK_DSP_IS_ON && g.right == g.windows * 192u); /* the first burst too: it may begin a key picture */
     }
     make(&g_sig[0], AVATAR_QAM64, 27, 3);
 
@@ -242,6 +243,20 @@ int main(void) {
     assert(a && b && a - g_log <= 10 && b > a && b[-1] == '0' && strchr(b, '0') && !strchr(b, '3'));
     assert(strspn(a, "3") >= 15u + WALK_DSP_PATIENCE && strspn(b, "1") >= 25u && strspn(strchr(b, '0'), "0") >= 10u && !strpbrk(strchr(b, '0'), "13"));
     assert(g.is == WALK_DSP_IS_DEAD && link.bursts + 12u > g.windows && g_dsp.boots == 1u);
+    walk_link_close(&link);
+
+    /* the DSP takes over, and gives back, long after the last window was moved: the place that the plan names is then over for more than half of the timer's 1024 ms,
+     * and must not be taken for one that is still to come */
+    fresh();
+    model_stage(0);
+    g_dsp_from = 90u;
+    g_dsp.die_at = g_begin + 180u * PERIOD + 70000u;
+    assert(walk_link_open(&link, WALK_F_PAIR8, 0u, walk_receiver_radio(), &sink) == 0);
+    g_link = &link;
+    order(WALK_OP_START, &link.track.plan);
+    sim_run(260u * PERIOD);
+    say("the link, later");
+    assert(g.only >= 80u && g.is == WALK_DSP_IS_DEAD && g.windows >= 250u);
     walk_link_close(&link);
     free(g_w.data);
     printf("walk_dsp_test: OK\n");

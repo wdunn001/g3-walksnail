@@ -43,4 +43,7 @@ int walk_track_window(walk_track *t, uint32_t window_at, uint32_t samples, int s
 
 static inline int walk_track_locked(const walk_track *t) { return t->sure; }
 
+/* Other antennas, or a DSP: a new plan, whose place is a new one too. An old one may be over for more than half of the timer's 1024 ms, and would be waited for */
+void walk_track_pick(walk_track *t, uint32_t pick);
+
 #endif /* WALK_TRACK_H */
