@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "walk_feed.h"
+
 typedef struct {
     const uint8_t *ap;                /* AP M7 firmware @ 0x400 */
     size_t         ap_len;
@@ -31,7 +33,10 @@ typedef struct {
 
 /* The commands of walk_bridge.h */
 int s2_bridge_read_shm(uint32_t addr, void *out, size_t len, int timeout_ms);
-int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms);
+int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms); /* 0 Hz is 500 kHz above it */
+int s2_bridge_tune_khz(uint32_t khz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms);     /* 0 Hz is there */
+/* Both endpoints for walk_feed.h. While it is open, the two above cannot be used. */
+int s2_bridge_port(walk_port *port);
 
 /* Stop dji_sdrs_agent, reset Sparrow2, stage our firmware in its RAM, and start. Returns 0 on success. */
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop_flag);
