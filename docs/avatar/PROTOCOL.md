@@ -5,8 +5,10 @@ This document describes signals and message bytes. It was written by the one per
 programs are built. Implementers should work from this file, the vectors beside it and the AGPL sources of this repository.
 Do not open the GPL project.
 
-**Status:** early version. Timing, numerology, pilots, interleaver, LDPC, scrambler, records and beacon messages are complete.
-The first two beacon symbols are still being analysed (section 11.3). Test vectors follow.
+**Status:** complete as far as the sources go. The downlink rules (sections 2 to 10.1, 14) were tested against the reference tools in
+both directions, see `vectors/README.md`. Two things exist upstream only as copied data and are not repeated here: the first 703 samples of
+the beacon (11.3) and the header bits of the video burst (15). The beacon's bit order has no rule either, but can be computed from
+recorded beacons (11.4). Nothing here has been tested on air by us.
 
 ## 0. How to read the source marks
 
@@ -151,7 +153,8 @@ QPSK: I bit 1 is positive I, Q bit 1 is negative Q. BPSK: bit 1 is +1, bit 0 is 
 complemented. [M for 64QAM; O decoder.h for the others] [R]
 
 The receiver can tell the modulation from the equalised data carriers without the header: `E|x|^4 / (E|x|^2)^2` is 1.0 for BPSK and
-QPSK, 1.32 for 16QAM and 1.38 for 64QAM at high SNR. The last two are close, so checking LDPC parity on a trial basis is safer.
+QPSK, 1.32 for 16QAM and 1.38 for 64QAM at high SNR. Noise moves all three, and the last two are close. Trying the modulations and
+checking LDPC parity is safer.
 
 ## 7. Block, codewords and interleaver
 
@@ -171,7 +174,7 @@ The list O has 768 entries. It is already in this repository: with `k_in_third` 
 comes from this project's own recordings, so nothing has to be copied.
 
 [M] for 64QAM. Upstream derived the QPSK and 16QAM forms and used them on real signals [R]. [V: one rule covers all three.]
-Reference numbering of codewords inside a block may be rotated against this one. The order here is the one in which the scrambler
+[V: the reference decoder reads QPSK, 16QAM and 64QAM bursts made with this rule.] Reference numbering of codewords inside a block may be rotated against this one. The order here is the one in which the scrambler
 and the records run on.
 
 **BPSK**, used by the first answers of a VTX and by upstream's own transmitter:
@@ -314,21 +317,48 @@ is that of section 3. The rules in this section were found for this document; up
 * **Symbol 2 (training):** bit `= 1 ^ A[1443 - c]`, bit 0 is +1 and bit 1 is -1. Two carriers do not follow the rule and have the opposite sign: the last of each half, K = -1 and K = 216.
 * **Signs in symbols 3 to 8**, d = 0..5: carrier K is inverted by `A[(1108 + d - K) mod 2047] ^ (d mod 2)`.
 * **Fixed carriers:** K mod 9 = 6, 3, 0 for d mod 3 = 0, 1, 2, 48 per symbol. They carry bit 0 before the sign is applied. One of the 48 values of d = 2 differs from the rule in the reference table.
-* **Parity bits of the code are sent inverted**, as on the downlink in the view of `ar8030_ldpc.c`.
-* **Rotation:** symbol 2 + q is multiplied by j^q, q = 0..6. Together with the `d mod 2` above this is a turn of -90 degrees per symbol.
+* No other inversion is needed if the code bits are made with the odd checks of section 11.4.
+* **Rotation:** symbol 2 + q is multiplied by j^q, q = 0..6. Together with the `d mod 2` above, symbols 3 to 8 turn by -90 degrees from one to the next.
 
 The other 384 carriers of each symbol, 2304 in all, carry 576 code bits four times. The order is in section 11.4.
 
 ### 11.3 Start of the beacon
 
-The 63 lead samples and symbols 0 and 1 (1215 samples) are the same in every beacon. Upstream has them only as a recorded waveform. Do not copy it.
-Known so far: the first 512 samples are four periods of a 128-sample pattern. Analysis continues.
+Sample numbers count from the first of the 5247 samples.
+
+| Samples | Content |
+|---|---|
+| 0..511 | Four periods of 128 samples; each is the negative of the one before. So the tones are at K mod 4 = 2, from -214 to 214 (108 tones). Their amplitudes differ. No rule was found: not BPSK, not QPSK, none of the sequences here. |
+| 512..702 | 191 samples that match neither the pattern before nor the training symbol. Unknown. |
+| 703..766 | prefix of the training symbol: its last 64 samples |
+| 767..1278 | training symbol of 11.2, first copy |
+| 1279..1790 | the same symbol again. In the count of 11.1 this is symbol 2 |
+| 1791.. | symbols 3 to 8 with prefix |
+
+From sample 703 on everything can be computed [V: the recording and the rule correlate with 0.89; the rest is filtering and noise in the recording].
+The tables of upstream average recordings of real goggles.
+
+**How to get samples 0..702 without copying:** record the owner's goggles, find each beacon by its training symbol, remove frequency offset
+and phase with the training symbol, resample to one time grid and average some hundred beacons. The same was done for the 5 MHz
+link in this repository (`k_short` in `service/fpvos_reply.c`). A VTX may also accept something else here; that needs a test by the owner.
 
 ### 11.4 Code and order
 
-* The 36 message bytes are XORed with the scrambler S of section 9 (LC 15, lags 14 and 15; the starting index is given in the next version), then taken most significant bit first: 288 bits.
-* The code is the IEEE 802.16e rate 1/2 code with z = 24, n = 576. Upstream has its parity part as a table; `service/fpvos_reply.c` in this repository has an encoder for the same family. [A]
-* The order of the 2304 places repeats itself. Let a, b, c be three lists of 192 code bits, with "+288" the matching parity place. The first 1152 places are a, b, b+288, c, c+288, a+288 with the last list rotated by one place. Section to be completed.
+* **Whitening:** the 36 message bytes, most significant bit first, are 288 bits. Bit k is XORed with `S[(5097 + k) mod 32767]`, as on the downlink. [V]
+* **Code:** the base matrix and check rule of section 8 with z = 24, n = 576 and shifts `floor(s / 4)`. Checks 120..143 (block row 5) are odd, the others even. [V] The code bits defined this way are the ones sent; there is no further inversion.
+* **Four-copy format** (upstream sends every beacon this way, and VTX accept it [R]): count the 384 data carriers of symbol 3 in ascending K, then symbol 4 and so on: places 0..2303. Place p < 1152 carries information bit C[p]. Place p + 1152 carries parity bit C[p] + 288. Each value 0..287 occurs four times in C. [V]
+* **Two-copy format** (real goggles use it once connected; upstream only reads it [O bdec.h]): upstream uses data from symbols 3 to 5 only, 1152 places. The list N gives the code bit 0..575 of each place, and `C[p] = floor(N[p] / 2)`. With lists a, b, c of 192 entries, N is a, b, b + 288, c, c + 288, and a + 288 moved on by one place in a circle. [V] Signs as in 11.2.
+
+**There is no known rule for C or N.** Upstream has copied tables, from recordings. They are not repeated here. C can be computed from
+beacons whose message is known, because each place shows the same bit from beacon to beacon as exactly one code bit:
+`beacon_model.py derive` does this. Tested with 32 beacons with random IDs from the reference tool: all 2304 places found, equal to the
+reference table. [V] With recordings of real goggles, the message is known except for a few bytes (frame counter, clock, level); the IDs can be read
+from the owner's devices. Information bits that never change are found through the partner place p + 1152.
+Places whose code bits are alike in all recordings stay open; pairing with several VTX IDs, several channels and a
+long recording give enough variety.
+
+Taking C from the vectors here is technically possible. They are output of the GPL tool, whose table came from recordings; whether to
+rely on that or on own recordings is a decision for the owner.
 
 ## 12. Beacon message, 36 bytes
 
@@ -342,7 +372,7 @@ Known so far: the first 512 samples are four periods of a 128-sample pattern. An
 | 3 | 0x08 plus state x 64: state 1 searching, 3 connected |
 | 4 | bits 3..7: frame counter mod 32; bit 0: pairing |
 | 5 | bits 4..7: countdown of the handover; bits 0..3: 1 |
-| 6 | 2 normally (four copies), 1 in the handover (second format, two copies) |
+| 6 | 1 in handover beacons, 2 in all others, as upstream sends them. It may announce a format of section 11.4, but upstream sends the four-copy format with both values [O] |
 | 7 | bits 0..2: requested rate, see below; bits 3..7: countdown of a channel change |
 | 8..9 | byte 8 and bits 0..1 of byte 9: channel in MHz minus 4900. Byte 9 bits 2..3: change flags |
 | 9..10 | byte 9 bits 4..7 and byte 10 bits 0..3: second channel, ff for none. Byte 10 bits 4..6: 4 (20 MHz) |
@@ -404,12 +434,13 @@ The four equal parts give a simple detector: correlate the signal with itself 10
 ## 15. Header symbols
 
 Symbols 0 and 1 are BPSK. Each holds 384 bits, sent four times over the 1536 data carriers in ascending order (index mod 384); bit 0 is
-+1, bit 1 is -1. [O stream/burst.h] The code is not known. Upstream has only recorded headers, 40 for video in a repeating order and 72 for answers. A receiver does not need the header. A transmitter that
++1, bit 1 is -1. [O stream/burst.h] The code is not known. Upstream has only recorded headers, 40 for video in a repeating order and 72 for answers. In that order, bursts 13 and 27 have headers that announce something else than video. A real VTX does the same about every 14 bursts, and goggles
+ignore video sent there; upstream sends a burst without video and with a repeated sequence number [O video.h] [V: seen in its output]. A receiver should expect such bursts. A receiver does not need the header. A transmitter that
 wants to be accepted by goggles does.
 
 ## 16. Not known
 
-* The code of the header bits, and what the header says besides the packet numbering.
+* The code of the header bits, and what the header says.
 * The order in which blocks are repeated.
 * 64QAM at rate 2/3. Try the 2/3 code used by this repository for the higher rates first. That is a guess.
 * Video from VTX models with both ports on has been decoded by mh1412, not by upstream.
