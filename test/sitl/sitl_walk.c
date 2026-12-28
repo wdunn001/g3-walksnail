@@ -101,8 +101,16 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
     int64_t picture = -1;
     int mixed = 0, right = 0;
     for (int i = 0; i < k; i++) {
-        /* the newest one it can be: the video goes round and round */
+        /* the newest one it can be: the video goes round and round. Parameter sets are the same in each key picture: theirs is the slice that follows */
         int64_t g = top;
+        for (int j = i; j < k; j++) {
+            const uint8_t *b = au + n[j].at + 2;
+            if ((b[*b ? 1 : 2] >> 1 & 63) >= 32) continue;
+            int64_t slice = top;
+            while (slice > g_last && g_video.nal[slice % g_video.nals].hash != n[j].hash) slice--;
+            if (slice > g_last) g = slice;
+            break;
+        }
         for (; g > g_last; g--) { const sitl_nal *s = &g_video.nal[g % g_video.nals]; if (s->hash == n[i].hash) break; }
         if (g <= g_last) {
             int64_t old = g_last;

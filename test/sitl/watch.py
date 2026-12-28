@@ -60,7 +60,7 @@ def main():
         # one side only if nothing came at all
         if not r['pictures']:
             graph = side % (0, 0, r['seconds'], 0, 0, 0, 0) + 'color=black:s=1280x720:r=60:d=%.3f[s1];[s0][s1]hstack,ass=osd.ass' % r['seconds']
-        cmd = ['ffmpeg', '-v', 'error', '-y', '-copyts', '-i', 'sent.ivf'] + (['-i', 'rx.ivf'] if r['pictures'] else [])
+        cmd = ['ffmpeg', '-v', 'error', '-y', '-copyts', '-c:v', 'hevc', '-i', 'sent.ivf'] + (['-c:v', 'hevc', '-i', 'rx.ivf'] if r['pictures'] else [])
         subprocess.run(cmd + ['-filter_complex', graph, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', os.path.abspath(out)], cwd=d, check=True)
     print('%s: %.1f s, %d of %d pictures whole, first after %.2f s, longest gap %.2f s' % (out, r['seconds'], r['whole'], r['made'], r['first_picture'] - r['camera'], r['gap']))
 
