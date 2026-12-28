@@ -67,4 +67,9 @@ rm -rf /tmp/walk_link && mkdir /tmp/walk_link
 timeout 600 /tmp/walk_link_test test/data/testsrc-1080p.h265 /tmp/walk_link
 $CC -O2 -no-pie $LINK test/walk_record_test.c -o /tmp/walk_record_test -lm -lpthread
 timeout 900 python3 test/walkiq_test.py /tmp/walk_record_test /tmp/avatar_iq_file
+# A few seconds of the whole path (docs/sitl.md), in software: transmitter, air, the radio's two programs, link, receiver
+sh test/sitl/build.sh /tmp/sitl
+python3 test/sitl/vtx_test.py /tmp/sitl/sitl_wave
+python3 test/sitl/run.py /tmp/sitl test/data/testsrc-720p.h265 --noffmpeg --file=test/sitl/short.txt
+python3 test/sitl/run.py /tmp/sitl test/data/testsrc-720p.h265 --noffmpeg --file=test/sitl/short.txt --only=short-qpsk --decoder=pipe:/tmp/sitl/sitl_child
 echo ALL HOST TESTS OK

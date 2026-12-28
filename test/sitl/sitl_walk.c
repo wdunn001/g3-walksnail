@@ -46,7 +46,7 @@ static struct {
     uint32_t on_air, video_bursts, empties, repeats;         /* sent */
     uint32_t windows, found, false_starts, plans, searches, locks, restarts, host_dropped, lost, broken, cut, skipped, usb_lost;
     uint32_t bursts, words, words_good, words_false, words_other, blocks, blocks_bad;       /* decoded */
-    uint32_t pictures, whole, bad_nals, late_nals, mixed, missing_nals, cut_nals, hurt_keys, refused;
+    uint32_t pictures, whole, bad_nals, late_nals, mixed, missing_nals, cut_nals, foreign_nals, torn, hurt_keys, refused;
     uint32_t osd, osd_false;
     double first_lock, first_picture, last_whole, gap, gap_at, latency_sum, latency_max;
     double lock_lost;
@@ -105,6 +105,7 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
             while (old >= 0 && old > g_last - g_video.nals && g_video.nal[old % g_video.nals].hash != n[i].hash) old--;
             if (old >= 0 && old > g_last - g_video.nals) R.late_nals++;
             else if (g_closing && i == k - 1) R.cut_nals++;
+            else if (R.words_other) R.foreign_nals++; /* nothing in a block tells whose it is: the other transmitter's go in between ours */
             else {
                 R.bad_nals++;
                 char t[100];
@@ -113,13 +114,14 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
             }
             continue;
         }
+        const int gap = g - g_last > 1;
         R.missing_nals += (uint32_t)(g - g_last - 1);
         g_last = g;
         const int64_t p = g / g_video.nals * g_video.pictures + g_video.nal[g % g_video.nals].picture;
-        if (picture >= 0 && p != picture) mixed = 1;
+        if (picture >= 0 && p != picture) mixed |= gap ? 2 : 1; /* 2: the end of one and the beginning of the next are missing */
         picture = p, right++;
     }
-    R.pictures++, R.bytes += len, R.mixed += (uint32_t)mixed;
+    R.pictures++, R.bytes += len, R.mixed += (uint32_t)(mixed & 1), R.torn += mixed == 2;
     if (g_f_rx) fwrite(au, 1, len, g_f_rx);
     if (g_f_ivf) ivf_unit(g_f_ivf, au, len, g_done_s);
     if (picture < 0) return 0;
@@ -413,8 +415,8 @@ int main(int argc, char **argv) {
            R.locks, R.restarts, R.first_lock);
     printf("\"lost\": %u, \"broken\": %u, \"cut\": %u, \"skipped\": %u, \"usb_lost\": %u, \"host_dropped\": %u, ", R.lost, R.broken, R.cut, R.skipped, R.usb_lost, R.host_dropped);
     printf("\"bursts\": %u, \"blocks_bad\": %u, \"words\": %u, \"words_good\": %u, \"words_false\": %u, \"words_other\": %u, ", R.bursts, R.blocks_bad, R.words, R.words_good, R.words_false, R.words_other);
-    printf("\"made\": %lld, \"pictures\": %u, \"whole\": %u, \"mixed\": %u, \"bad_nals\": %u, \"late_nals\": %u, \"missing_nals\": %u, \"cut_nals\": %u, \"refused\": %u, \"bytes\": %llu, ", (long long)made, R.pictures, R.whole, R.mixed,
-           R.bad_nals, R.late_nals, R.missing_nals, R.cut_nals, R.refused, (unsigned long long)R.bytes);
+    printf("\"made\": %lld, \"pictures\": %u, \"whole\": %u, \"mixed\": %u, \"bad_nals\": %u, \"late_nals\": %u, \"missing_nals\": %u, \"cut_nals\": %u, \"foreign_nals\": %u, \"torn\": %u, \"refused\": %u, \"bytes\": %llu, ", (long long)made, R.pictures, R.whole, R.mixed,
+           R.bad_nals, R.late_nals, R.missing_nals, R.cut_nals, R.foreign_nals, R.torn, R.refused, (unsigned long long)R.bytes);
     printf("\"camera\": %.3f, \"first_picture\": %.3f, \"gap\": %.3f, \"gap_at\": %.3f, \"last_picture\": %.3f, \"latency_ms\": %.2f, \"latency_most_ms\": %.2f, ", g_vtx.camera, R.first_picture, R.gap, R.gap_at, R.whole ? R.last_whole : -1,
            R.whole ? R.latency_sum / R.whole * 1e3 : -1, R.latency_max * 1e3);
     printf("\"osd_sent\": %u, \"osd\": %u, \"osd_false\": %u}\n", g_vtx.screens, R.osd, R.osd_false);
