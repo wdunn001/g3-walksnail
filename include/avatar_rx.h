@@ -62,7 +62,6 @@ typedef struct {
     int      found;       /* an avatar_mod */
     uint64_t good;        /* bit w: all checks of code word w hold */
     int      words;
-    int      passes;      /* sum over the words */
     uint8_t  data[AVATAR_BLOCK_BYTES_MAX]; /* 144 bytes a word, the scrambler taken off */
 } avatar_block;
 
