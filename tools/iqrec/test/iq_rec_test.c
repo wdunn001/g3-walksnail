@@ -52,10 +52,24 @@ static void test_pack(void)
             }
         }
         CHECK(bad == 0);
+        CHECK(out[2 * N] == 0x5a); /* nothing past the end */
         CHECK(pk == want_pk);
+    }
+    /* a span after the ring's end may start between two words of the frame: the first sample alone, then whole words */
+    for (uint32_t n = 1; n <= 40; n += 13) {
+        static uint8_t o2[2 * N + 8] __attribute__((aligned(4)));
+        memset(o2, 0x5a, sizeof o2);
+        (void)iqp_pack_iq88(ring, n, 4u, o2 + 2);
+        int bad = 0;
+        for (uint32_t k = 0; k < n; k++)
+            bad += (int8_t)o2[2 + 2 * k] != sat8(I[k] >> 4) || (int8_t)o2[3 + 2 * k] != sat8(Qv[k] >> 4);
+        CHECK(bad == 0 && o2[0] == 0x5a && o2[1] == 0x5a && o2[2 + 2 * n] == 0x5a);
     }
     CHECK(iqp_payload_bytes(IQP_FMT_IQ88_22M, 15864u) == 31728u);
     CHECK(IQP_IS_IQ88(IQP_FMT_IQ88_22M));
+    CHECK(iqp_frame_bytes(IQP_FMT_IQ88_22M, 15864u) == 31744u);
+    CHECK(iqp_pick_shift(IQP_FMT_IQ88_22M, 900u, 99u) == iqp_pick_shift(IQP_FMT_IQ88_27M, 900u, 99u));
+    CHECK((IQP_FMT_IQ88_22M & IQP_FMT_MASK) == IQP_FMT_IQ88_22M);
 }
 
 #define FN 4000u
@@ -94,13 +108,14 @@ static uint8_t *slurp(const char *path, size_t *n)
     fseek(f, 0, SEEK_SET);
     uint8_t *b = malloc((size_t)len + 1);
     *n = fread(b, 1, (size_t)len, f);
+    b[*n] = 0;
     fclose(f);
     return b;
 }
 
 /* The parts in order are one stream (a part ends where a write ends, not a frame): the frames as they went in, their
  * payload unchanged, `lost` counting every gap */
-static void read_back(const char *dir, uint64_t frames, uint64_t samples)
+static void read_back(const char *dir, uint64_t frames, uint64_t samples, uint64_t written, int queued)
 {
     uint8_t *all = NULL;
     size_t len = 0;
@@ -115,25 +130,32 @@ static void read_back(const char *dir, uint64_t frames, uint64_t samples)
         uint8_t *b = slurp(path, &n);
         if (!b)
             break;
+        CHECK(n <= (300u << 10) / (64u << 10) * (64u << 10));
         all = realloc(all, len + n);
         memcpy(all + len, b, n);
         len += n;
         free(b);
     }
     CHECK(parts > 1);
+    CHECK(len == written);
     CHECK(len == frames * sizeof g_frame);
-    uint64_t ns = 0;
-    int bad = 0;
-    for (size_t at = 0; at + sizeof g_frame <= len; at += sizeof g_frame) {
+    uint64_t ns = 0, nf = 0;
+    int bad = 0, after_stall = -1;
+    for (size_t at = 0; at + sizeof g_frame <= len; at += sizeof g_frame, nf++) {
         struct iqp_frame_hdr h;
         memcpy(&h, all + at, sizeof h);
-        bad += h.magic != IQP_MAGIC || h.n != FN;
+        bad += h.magic != IQP_MAGIC || h.n != FN || (h.fmt & IQP_FMT_MASK) != IQP_FMT_IQ88_22M;
+        if (nf == 0)
+            bad += h.lost != 0;
+        if (h.lost > 1000u && after_stall < 0)
+            after_stall = (int)nf;
         for (uint32_t k = 0; k < 2u * FN; k++)
             bad += all[at + sizeof h + k] != (uint8_t)(h.seq * 7u + k);
         ns += (uint64_t)h.lost + h.n;
     }
     CHECK(bad == 0);
     CHECK(ns == samples);
+    CHECK(after_stall == 70 - 10 + queued); /* the first one after the stall */
     free(all);
 }
 
@@ -165,6 +187,7 @@ int main(void)
 
     CHECK(iq_rec_put(g_frame, make_frame(0, 0, 4), 12) == 0);
     CHECK(iq_rec_begin(&cfg) == 0);
+    CHECK(iq_rec_begin(&cfg) == -1); /* one at a time */
     CHECK(wait_state(IQ_REC_ON, 3000));
 
     uint64_t want_samples = 0;
@@ -203,11 +226,15 @@ int main(void)
     CHECK(iq_rec_wait(5000) == 0);
     iq_rec_stats_t s;
     iq_rec_stats(&s);
+    CHECK(s.state == IQ_REC_OFF && s.why[0] == 0);
+    CHECK(s.number == 1);
     CHECK(s.frames == (uint64_t)(70 + queued));
+    CHECK(s.dropped_frames == (uint64_t)dropped);
     CHECK(s.samples == want_samples);
     CHECK(s.gain_changes == 2);
     CHECK(s.write_max_us > 0);
-    read_back(dir, s.frames, s.samples);
+    CHECK(iq_rec_put(g_frame, make_frame(seq, 0, 4), 9) == 0); /* over */
+    read_back(dir, s.frames, s.samples, s.written, queued);
 
     snprintf(path, sizeof path, "%s/IQ_0001.json", dir);
     size_t jn;
@@ -216,7 +243,33 @@ int main(void)
     CHECK(j && strstr(j, "\"sample_format\": \"IQ88_22M\""));
     CHECK(j && strstr(j, "\"rate_hz\": 22400000"));
     CHECK(j && strstr(j, "\"receive_only\": true"));
+    CHECK(j && strstr(j, "\"complete\": true"));
+    CHECK(j && strstr(j, "\"freq_mhz\": 5839"));
+    CHECK(j && strstr(j, "{\"sample\": 0, \"frame\": 0, \"gain_db\": 12}"));
+    char g2[96];
+    snprintf(g2, sizeof g2, "{\"sample\": %u, \"frame\": 20, \"gain_db\": 6}", 20u * FN);
+    CHECK(j && strstr(j, g2));
+    CHECK(j && strstr(j, "\"gain_changes_total\": 2"));
+    CHECK(j && strstr(j, "\"IQ_0001_2.iqp\""));
+    snprintf(g2, sizeof g2, "\"dropped_frames\": %d", dropped);
+    CHECK(j && strstr(j, g2));
     free(j);
+
+    /* a second recording: the next number */
+    CHECK(iq_rec_begin(&cfg) == 0);
+    iq_rec_stats(&s);
+    CHECK(s.state == IQ_REC_WAITING || s.state == IQ_REC_ON); /* never the last one's end */
+    CHECK(wait_state(IQ_REC_ON, 3000));
+    CHECK(iq_rec_put(g_frame, make_frame(1, 5, 4), 12) == 1);
+    iq_rec_end();
+    CHECK(iq_rec_wait(5000) == 0);
+    iq_rec_stats(&s);
+    CHECK(s.number == 2 && s.frames == 1 && s.written == sizeof g_frame);
+    snprintf(path, sizeof path, "%s/IQ_0002.iqp", dir);
+    size_t n2;
+    uint8_t *b2 = slurp(path, &n2);
+    CHECK(b2 && n2 == sizeof g_frame); /* the last piece, not a whole block */
+    free(b2);
 
     if (!getenv("IQ_REC_KEEP")) {
         DIR *d = opendir(dir);
