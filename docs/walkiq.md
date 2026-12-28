@@ -79,5 +79,3 @@ python3 tools/walkiq.py raw    vtx.wiq vtx.cs8            # one antenna without 
 
 `bursts` finds start signals by themselves: four times the same 1024 samples. The checker has nothing to compare a recording with unless it
 gets the reference decoder, or `--expected` was given to `bursts`; it then fails. That is on purpose. `avatar_iq_file` alone prints what it can read.
-
-`tools/iqrec` is an earlier recorder with a format of its own, for one antenna, without the time of the samples. Nothing in the mod uses it.
