@@ -179,14 +179,14 @@ the next burst begins 1.84 ms after it.
 | Signal | DSP busy | Done | Words right |
 |---|---|---|---|
 | QPSK, one port, 14 dB | 40 % | 0.26 ms | all 64 |
-| QPSK, one port, 3.5 dB | 58 % | 0.57 ms | all 64, 114 passes |
+| QPSK, one port, 3.5 dB | 58 % | 0.61 ms | all 64, 114 passes |
 | QPSK, two ports, 14 dB | 43 % | 0.37 ms | all 64 |
 | 16QAM, one port, 20 dB | 50 % | 0.40 ms | all 128 |
-| 64QAM, one port, 28 dB | 62 % | 0.57 ms | all 192 |
-| 64QAM, two ports, 28 dB, clock 3 ppm off | 62 % | 0.92 ms | all 192 |
-| **64QAM, two ports, 28 dB, clock 20 ppm off** | 72 % | 1.46 ms | **170 of 192; the C receiver has all** |
-| 64QAM, one port, 22 dB, a DSP 1.6 times slower still | 83 % | 1.5 ms | 75 and 78 of 192 |
-| QPSK, 9 dB, a DSP 3 times slower still | 85 % | 1.5 ms | 12 of 64 |
+| 64QAM, one port, 28 dB | 62 % | 0.65 ms | all 192 |
+| 64QAM, two ports, 28 dB, clock 3 ppm off | 62 % | 0.93 ms | all 192 |
+| **64QAM, two ports, 28 dB, clock 20 ppm off** | 72 % | 1.47 ms | **164 of 192; the C receiver has all** |
+| 64QAM, one port, 22 dB, a DSP 1.6 times slower still | 81 % | 1.5 ms | 70 and 72 of 192 |
+| QPSK, 9 dB, a DSP 3 times slower still | 81 % | 1.5 ms | 6 of 64 |
 
 So by these numbers QPSK and 16QAM fit with room, and 64QAM fits if words need few passes. In the bold row the follower has not yet found the sender's clock in the first block, whose words then need
 4 passes, and there is no time for that. Two ways out, neither of them written: begin with the clock that the measured carrier implies, if the transmitter derives both from one crystal; or let the last
