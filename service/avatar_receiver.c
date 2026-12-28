@@ -15,6 +15,7 @@
 enum {
     ROOM = 3 * AVATAR_BURST,          /* samples kept of each antenna */
     AFTER = 256,                      /* and wanted behind a burst */
+    PERIOD = 160452,                  /* from burst to burst */
     TICKS = 192, PER = 35             /* 192 ticks of the 122.88 MHz timer are 35 samples */
 };
 
@@ -30,6 +31,7 @@ typedef struct {
     int64_t        base;              /* the number of x's first sample, counted from the timer's 0 */
     int            end[AVATAR_ANTS];  /* samples there */
     int            from;              /* looked through up to here */
+    int64_t        seen;              /* when the last burst came of which something was right, counted as `base` */
     /* a second's */
     uint64_t       samples;
     uint32_t       bytes, bursts;
@@ -118,7 +120,16 @@ static void work(radio_rx *rx, int last) {
             rx->from = f.at + 1024;
             continue;
         }
-        for (int k = 0; k < AVATAR_BLOCKS; k++) avatar_stream_block(&rx->stream, rx->burst->block[k].data, rx->burst->block[k].words, rx->burst->block[k].good);
+        if (good > 0) {
+            const int64_t now = rx->base + f.at;
+            if (now - rx->seen > (int64_t)AVATAR_GAP * PERIOD || now < rx->seen) avatar_stream_gap(&rx->stream);
+            rx->seen = now;
+        }
+        const uint8_t *data[AVATAR_BLOCKS];
+        int words[AVATAR_BLOCKS];
+        uint64_t right[AVATAR_BLOCKS];
+        for (int k = 0; k < AVATAR_BLOCKS; k++) data[k] = rx->burst->block[k].data, words[k] = rx->burst->block[k].words, right[k] = rx->burst->block[k].good;
+        avatar_stream_burst(&rx->stream, data, words, right);
         rx->bursts += good > 0;
         rx->snr_db = db(rx->burst->signal, rx->burst->noise);
         rx->from = f.at + AVATAR_BURST - 1024;

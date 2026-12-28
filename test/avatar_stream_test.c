@@ -379,10 +379,112 @@ static void test_order(const uint8_t *v, size_t n) {
     avatar_stream_free(&s);
 }
 
+/* Bytes are missing, but only before the picture's beginning: it is whole. A receiver comes into the middle of a stream each time it is switched on */
+static void test_joined(void) {
+    static uint8_t v[1 << 16];
+    size_t at[12], end = picture(v, 1, 200, at);
+    walk_sink k = sink();
+    avatar_video a;
+    assert(!avatar_video_init(&a, &k));
+    avatar_video_lost(&a);
+    avatar_video_push(&a, v, end);
+    assert(g.units == 1 && g.keys == 1 && g.len == end && a.units_hurt == 0);
+    /* the end of a picture is gone, and the next one is a key picture */
+    const size_t second = picture(v + end, 1, 200, NULL);
+    avatar_video_push(&a, v, at[5] + 9);
+    avatar_video_lost(&a);
+    avatar_video_push(&a, v + end, second);
+    assert(g.units == 3 && g.keys == 2 && a.units_hurt == 1);
+    avatar_video_free(&a);
+    /* its first parameter set is gone too: not whole */
+    k = sink();
+    assert(!avatar_video_init(&a, &k));
+    avatar_video_push(&a, v, 10);
+    avatar_video_lost(&a);
+    avatar_video_push(&a, v + 26, end - 26);
+    assert(g.units == 0);
+    avatar_video_free(&a);
+}
+
+/* Every 14th burst is empty and says the last number again, four times (docs/avatar/PROTOCOL.md, 15). If the block of that number was not read, it is still missing */
+static void test_empty_burst(void) {
+    static uint8_t v[1 << 18], b[400][6912], none[2304];
+    static avatar_stream s;
+    size_t n = 0;
+    for (int k = 0; k < 12; k++) n += picture(v + n, k % 6 == 0, 900, NULL);
+    const size_t all = cut(v, n, 16, b, 250);
+    const uint8_t *data[4];
+    const int words[4] = { 16, 16, 16, 16 };
+    const uint64_t whole[4] = { 0xffff, 0xffff, 0xffff, 0xffff };
+    for (int missing = 0; missing < 2; missing++) { /* the last block of the burst before; all of it */
+        walk_sink k = sink();
+        assert(all > 40 && !avatar_stream_init(&s, &k));
+        for (size_t i = 0; i < all / 4 * 4; i += 4) {
+            uint64_t good[4] = { 0xffff, 0xffff, 0xffff, 0xffff };
+            if (i == 20) for (int j = missing ? 0 : 3; j < 4; j++) good[j] = 0;
+            for (size_t j = 0; j < 4; j++) data[j] = b[i + j];
+            avatar_stream_burst(&s, data, words, good);
+            if (i != 20) continue;
+            block(none, 16, (uint8_t)(250 + 23), NULL, 0, NULL, 0);
+            for (size_t j = 0; j < 4; j++) data[j] = none;
+            avatar_stream_burst(&s, data, words, whole);
+        }
+        avatar_stream_flush(&s);
+        assert(s.given_up == (missing ? 4u : 1u) && s.video.units_hurt >= 1);
+        /* nothing came out that is not in the stream: each NAL unit is there */
+        for (size_t i = 0, next; i < g.len; i = next) {
+            for (next = i + 4; next < g.len && memcmp(g.all + next, "\0\0\0\1", 4); next++) {}
+            size_t at = 0;
+            while (at + next - i <= n && memcmp(v + at, g.all + i, next - i)) at++;
+            if (next < g.len) assert(at + next - i <= n && (at + next - i == n || !memcmp(v + at + next - i, "\0\0\0\1", 4)));
+        }
+        avatar_stream_free(&s);
+    }
+    /* A transmitter with nothing to say sends empty blocks with numbers of their own: nothing is missing then */
+    walk_sink k = sink();
+    assert(!avatar_stream_init(&s, &k));
+    static uint8_t idle[4][2304];
+    for (int i = 0; i < 20; i++) {
+        for (int j = 0; j < 4; j++) block(idle[j], 16, (uint8_t)(3 * i + (j < 3 ? j : 2)), NULL, 0, NULL, 0), data[j] = idle[j];
+        avatar_stream_burst(&s, data, words, whole);
+    }
+    assert(!s.given_up && !s.incomplete && s.next == 60);
+    avatar_stream_free(&s);
+}
+
+/* Numbers begin again after 256 blocks, 0.46 s: after a longer silence they say nothing */
+static void test_long_gap(void) {
+    static uint8_t v[1 << 20], b[6000][6912];
+    static avatar_stream s;
+    size_t n = 0;
+    for (int k = 0; k < 200; k++) n += picture(v + n, k % 30 == 0, 400, NULL);
+    const size_t all = cut(v, n, 16, b, 0);
+    assert(all > 400);
+    for (size_t gone = 232; gone < 330; gone++) {
+        walk_sink k = sink();
+        assert(!avatar_stream_init(&s, &k));
+        for (size_t i = 0; i < 50; i++) avatar_stream_block(&s, b[i], 16, 0xffff);
+        const size_t units = g.units;
+        avatar_stream_gap(&s);
+        for (size_t i = 50 + gone; i < all; i++) avatar_stream_block(&s, b[i], 16, 0xffff);
+        assert(s.repeats == 0 && s.video.units_hurt >= 1);
+        /* the slice that was cut must not go on with other bytes */
+        assert(g.units > units && !memcmp(g.all, v, g.at[units]));
+        for (size_t i = g.at[units], next; i < g.len; i = next) {
+            for (next = i + 4; next < g.len && memcmp(g.all + next, "\0\0\0\1", 4); next++) {}
+            assert(next - i < 420);
+        }
+        avatar_stream_free(&s);
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_video();
     test_video_loss();
+    test_joined();
+    test_empty_burst();
+    test_long_gap();
     test_osd();
     test_osd_room();
     test_user();
