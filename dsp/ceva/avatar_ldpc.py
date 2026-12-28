@@ -35,6 +35,11 @@ WHERE = dict(keep=0x9000, info=0x200, chan=0x1000, consts=0x8100, decode=0x1BC00
 def emit_pair(a: ca.CevaAsm, w: wk.Where, base: list[list[int]], halves: tuple[str, str]) -> None:
     """One pair: the table is at r0, the cells in w.planes. w.fails, w.tries, and the data bits at w.result + 64."""
     wk.emit_fetch(a, "pair", w, w.raw)
+    emit_decode(a, w, base, halves)
+
+
+def emit_decode(a: ca.CevaAsm, w: wk.Where, base: list[list[int]], halves: tuple[str, str]) -> None:
+    """The same with the soft values in w.raw already (avatar_front.py has its own way there)."""
     a.label("fetched")
     a.mov32_r(64, "s0")
     a.vxor("vi7", "vi7", "vi7")

@@ -94,12 +94,20 @@ typedef struct {
 /* The stages in their order. avatar_receive() is all of them. */
 int  avatar_lock_on(avatar_burst *b, const avatar_ci16 *const *x, int n, const avatar_found *f); /* 0, or -1: that was no start signal */
 void avatar_lock_at(avatar_burst *b, const avatar_ci16 *const *x, int n, int start); /* for a signal without one, that is known to begin at `start` */
+/*    What a DSP needs to know for that: where the window begins, how its samples are turned and how its tones are. avatar_row() begins with this. */
+typedef struct { int window; avatar_turns carrier, delay; } avatar_row_plan;
+void avatar_row_next(avatar_burst *b, int r, avatar_row_plan *p);
 void avatar_row(avatar_burst *b, const avatar_ci16 *const *x, int n, int r);    /* 3. symbol r to b->row. Samples beyond n count as 0 */
 void avatar_layout(avatar_burst *b);                                            /*    after the first 6 rows: the ports */
 void avatar_pilots(avatar_burst *b, int r);                                     /* 4. b->pilot[..][r], */
 void avatar_follow(avatar_burst *b, int r);                                     /*    and what they say of carrier and clock */
+/*    That in two parts, the pilots against those a while before, for K below 0 and above; and what follows from the two sums */
+int  avatar_follow_lag(const avatar_burst *b);
+void avatar_follow_sums(const avatar_burst *b, int r, avatar_ci32 half[2]);
+void avatar_follow_by(avatar_burst *b, const avatar_ci32 half[2]);
 void avatar_channel(avatar_burst *b, int r);                                    /* 5. b->h for symbol r (two ports: r and r + 1, r even) */
 void avatar_weigh(avatar_burst *b, int r);                                      /*    b->weight by what is left of the pilots of symbol r */
+avatar_ci32 avatar_phase_sum(const avatar_burst *b, int r);                     /*    symbol r's pilots along the channel: its angle is taken out */
 void avatar_equalise(avatar_burst *b, int r);                                   /* 6. symbol r (r and r + 1) to b->soft and b->gain */
 /* 7. A code word's soft values, > 0: a 0. As sent: the parity half is not turned over */
 void avatar_word_soft(const avatar_burst *b, avatar_mod m, int word, int16_t llr[AVATAR_CODE_N]);
