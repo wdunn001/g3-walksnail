@@ -113,7 +113,10 @@ struct fpvos_l1c_mbox {
     uint32_t reserved_6c;      /* +0x6c */
     uint32_t dma_cursor;       /* +0x70: latest DUMP_DMA +0x5c write cursor */
     uint32_t rxdfe_done[4];    /* +0x74..+0x83: completed RXDFE descriptor counts */
-    uint32_t reserved_84[4];   /* +0x84..+0x93 */
+    uint32_t win_seq;          /* +0x84: the AP writes it last: where the next window is, for the gain control (walk_gain.h). 0: none yet */
+    uint32_t win_at;           /* +0x88: number of its first sample (walk_stream.h) */
+    uint32_t win_len;          /* +0x8c: samples */
+    uint32_t reserved_90;      /* +0x90 */
     uint32_t fault_cfsr;       /* +0x94: Cortex-M7 CFSR on HardFault */
     uint32_t fault_hfsr;       /* +0x98: Cortex-M7 HFSR on HardFault */
     uint32_t dcoc_valid_mask;  /* +0x9c: bit a = antenna a analog DCOC calibrated */

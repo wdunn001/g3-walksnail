@@ -6,6 +6,8 @@ CC="cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/de
 python3 test/walk_notx_test.py
 run() { n=$1; shift; $CC "$@" test/$n.c -o /tmp/$n -lm -lpthread -ldl; timeout 120 /tmp/$n; }
 run walk_bridge_test
+run walk_track_test -O2 service/walk_track.c
+run walk_gate_test -no-pie
 $CC -O1 -no-pie test/walk_l1c_notx_test.c -o /tmp/walk_l1c_notx_test
 timeout 600 /tmp/walk_l1c_notx_test
 $CC service/walk_pipeline.c service/walk_receiver_file.c service/walk_receiver_null.c test/walk_pipeline_test.c -o /tmp/walk_pipeline_test
@@ -57,4 +59,12 @@ timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 bash test/lane-iqrecorder.sh
 # DSP toolchain: assembler and simulator
 bash test/lane-dsptests.sh
+# The AP firmware on a model of the radio, and all that comes behind it
+LINK="service/walk_record.c service/walk_feed.c service/walk_link.c service/walk_track.c service/avatar_stream.c service/avatar_receiver.c $AVATAR"
+run walk_stream_test -O2 -no-pie $LINK
+$CC -O2 -no-pie $LINK $SIM test/walk_link_test.c -o /tmp/walk_link_test -lm -lpthread
+rm -rf /tmp/walk_link && mkdir /tmp/walk_link
+timeout 600 /tmp/walk_link_test test/data/testsrc-1080p.h265 /tmp/walk_link
+$CC -O2 -no-pie $LINK test/walk_record_test.c -o /tmp/walk_record_test -lm -lpthread
+timeout 900 python3 test/walkiq_test.py /tmp/walk_record_test /tmp/avatar_iq_file
 echo ALL HOST TESTS OK

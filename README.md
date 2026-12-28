@@ -5,7 +5,8 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod for the **DJ
 [tinkerglass-mod-fpvos](https://github.com/bkleiner/tinkerglass-mod-fpvos) by Benedikt Kleiner.
 
 > [!WARNING]
-> **It receives nothing yet.** The Avatar receiver in it gets no samples from the radio, and it has not been run on goggles.
+> **It shows no live video.** It has not been run on goggles, and its Avatar receiver is too slow for their CPU. What it is for now is recording
+> samples ([docs/link.md](docs/link.md)).
 > It has nothing to transmit with. Installs on a Goggles 3 are permanent: read
 > [docs/architecture.md](docs/architecture.md) first.
 

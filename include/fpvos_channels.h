@@ -1,8 +1,7 @@
 /*
  * fpvos_channels.h — the channels the list offers, and the file that keeps the last one.
  *
- * PLACEHOLDERS: these are upstream's four frequencies. The Avatar channel frequencies have to come from the protocol
- * specification (the beacon is at channel + 2.5 MHz).
+ * The centres of the 20 MHz video channels in the goggles' own list (docs/avatar/PROTOCOL.md). `index` is only our name for one.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -15,7 +14,7 @@
 
 #include "tg_walksnail_contract.h"
 
-static const struct { int index, mhz; } FPVOS_CH[] = { { 23, 5740 }, { 24, 5770 }, { 25, 5805 }, { 15, 5839 } };
+static const struct { int index, mhz; } FPVOS_CH[] = { { 23, 5735 }, { 24, 5770 }, { 25, 5805 }, { 15, 5839 } };
 #define FPVOS_NCH ((int)(sizeof FPVOS_CH / sizeof *FPVOS_CH))
 
 static inline int fpvos_ch_row(int index) {

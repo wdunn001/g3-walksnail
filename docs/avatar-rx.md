@@ -168,4 +168,5 @@ channel, and needs 3.60 dB in place of 4.39 (moving 1000 Hz, QPSK), 14.37 dB in 
   goggles know when a burst is due, so a place could be predicted. That is not written. With several antennas it is unlikely.
 * The follower and the layout test take all antennas alike. With one antenna much noisier than the other the clock estimate gets rough (tens of ppm).
 * The receiver works on whole bursts in memory. Stages 3 to 8 could run symbol by symbol, 4 symbols behind (two ports: 9).
-* `walk_receiver_radio()` is in the build (`mod.json`) and `join` opens it, but nothing brings it samples (`docs/architecture.md`). Its speed on the goggles was not measured.
+* `walk_receiver_radio()` is in the build (`mod.json`), and `join` and `decode` give it samples (`docs/link.md`). Its speed on the goggles was not measured; counted
+  instructions say that it is far too slow there for live video.

@@ -1,6 +1,6 @@
 /*
  * s2_loader.c — Volatile Sparrow2 (C5) bootloader/LK staging and stock recovery. Upstream's, without the CP
- * image, the transmit power table and every bridge command but reading and tuning.
+ * image, the transmit power table and every bridge command but reading, tuning and receiving samples.
  *
  * Bootloader USB handshake & LK console staging adapted from tinkerglass
  * mods/analog/view/load.c (AGPL-3.0-or-later) / OpenDJI (MIT).
@@ -533,11 +533,10 @@ int s2_bridge_read_shm(uint32_t addr, void *out, size_t len, int timeout_ms) {
     return (bridge_xfer(FPVS_CMD_RDSHM, addr, (uint32_t)len, out, len, &got, NULL, timeout_ms) == 0 && got == len) ? 0 : -1;
 }
 
-int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
-    if (freq_mhz < 5130u || freq_mhz > 5969u) return -1;
+static int bridge_tune(uint32_t freq, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
     uint32_t w[11] = { 0 };
     uint32_t got = 0, st = 0;
-    if (bridge_xfer(FPVS_CMD_TUNE_5G, freq_mhz - 3186u, bw_code, w, sizeof w, &got, &st, timeout_ms) < 0) return -1;
+    if (bridge_xfer(FPVS_CMD_TUNE_5G, freq, bw_code, w, sizeof w, &got, &st, timeout_ms) < 0) return -1;
     if (out && got == sizeof w) {
         out->cur_nf = w[0];
         out->meta = w[1];
@@ -548,8 +547,116 @@ int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int
         out->search_br = w[10];
     }
     if (st != 0u || got != sizeof w) {
-        fprintf(stderr, "s2_loader: tune to %u MHz failed: status=0x%08x got=%u cur_nf=0x%08x ms=%u\n", freq_mhz, st, got, w[0], w[1]);
+        fprintf(stderr, "s2_loader: tune to %u failed: status=0x%08x got=%u cur_nf=0x%08x ms=%u\n", freq, st, got, w[0], w[1]);
         return -1;
+    }
+    return 0;
+}
+
+int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
+    if (freq_mhz < 5130u || freq_mhz > 5969u) return -1;
+    return bridge_tune(freq_mhz - 3186u, bw_code, out, timeout_ms);
+}
+
+int s2_bridge_tune_khz(uint32_t khz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
+    if (khz < FPVOS_L1C_BAND4_LO_MIN_KHZ || khz > FPVOS_L1C_BAND4_LO_MAX_KHZ) return -1;
+    return bridge_tune(khz, bw_code, out, timeout_ms);
+}
+
+/* ---- samples: usbfs keeps PORT_URBS reads of 32 KiB waiting, which is 15 ms of the fastest format ---- */
+
+#define PORT_URBS   64
+#define PORT_BYTES  32768
+
+struct port {
+    int fd, inflight, dead;
+    struct usbdevfs_urb urb[PORT_URBS], *given;
+    uint8_t *mem;
+};
+
+static int port_ask(struct port *p, struct usbdevfs_urb *u) {
+    u->status = 0;
+    u->actual_length = 0;
+    if (ioctl(p->fd, USBDEVFS_SUBMITURB, u) < 0) {
+        p->dead = 1;
+        return -1;
+    }
+    p->inflight++;
+    return 0;
+}
+
+static int port_read(void *ctx, const uint8_t **data, int ms) {
+    struct port *p = ctx;
+    if (p->given) {
+        struct usbdevfs_urb *u = p->given;
+        p->given = NULL;
+        (void)port_ask(p, u);
+    }
+    const uint64_t end = mono_us() + (uint64_t)ms * 1000u;
+    while (!p->dead) {
+        struct usbdevfs_urb *u = NULL;
+        if (ioctl(p->fd, USBDEVFS_REAPURBNDELAY, &u) == 0) {
+            p->inflight--;
+            if (u->status != 0) break;
+            if (u->actual_length == 0) {
+                (void)port_ask(p, u);
+                continue;
+            }
+            p->given = u;
+            *data = u->buffer;
+            return u->actual_length;
+        }
+        if (errno != EAGAIN && errno != EINTR) break;
+        const uint64_t now = mono_us();
+        if (now >= end) return 0;
+        struct pollfd w = { .fd = p->fd, .events = POLLOUT }; /* usbfs: a read has ended */
+        if (poll(&w, 1, (int)((end - now) / 1000u) + 1) < 0 && errno != EINTR) break;
+        if (w.revents & (POLLERR | POLLNVAL)) break;
+    }
+    p->dead = 1;
+    return -1;
+}
+
+static int port_write(void *ctx, const void *data, size_t n) {
+    const struct port *p = ctx;
+    const uint32_t *w = data;
+    if (n < 16u || !walk_cmd_allowed(w[1])) return -1;
+    return usb_bulk(p->fd, (int)TG_S2DSP_USB_EP_OUT, data, (unsigned)n, 500) == (int)n ? 0 : -1;
+}
+
+static void port_close(void *ctx) {
+    struct port *p = ctx;
+    for (int i = 0; i < PORT_URBS; i++) (void)ioctl(p->fd, USBDEVFS_DISCARDURB, &p->urb[i]);
+    while (p->inflight > 0) {
+        struct usbdevfs_urb *u = NULL;
+        if (ioctl(p->fd, USBDEVFS_REAPURB, &u) == 0) p->inflight--;
+        else if (errno != EINTR) break;
+    }
+    close(p->fd);
+    free(p->mem);
+    free(p);
+}
+
+int s2_bridge_port(walk_port *port) {
+    struct port *p = calloc(1, sizeof *p);
+    if (!p) return -1;
+    p->mem = malloc((size_t)PORT_URBS * PORT_BYTES);
+    p->fd = p->mem ? bridge_open() : -1;
+    if (p->fd < 0) {
+        free(p->mem);
+        free(p);
+        return -1;
+    }
+    *port = (walk_port){ p, port_read, port_write, port_close };
+    for (int i = 0; i < PORT_URBS; i++) {
+        p->urb[i].type = USBDEVFS_URB_TYPE_BULK;
+        p->urb[i].endpoint = (unsigned char)TG_S2DSP_USB_EP_IN;
+        p->urb[i].buffer = p->mem + (size_t)i * PORT_BYTES;
+        p->urb[i].buffer_length = PORT_BYTES;
+        if (port_ask(p, &p->urb[i]) != 0) {
+            port_close(p);
+            return -1;
+        }
     }
     return 0;
 }
@@ -575,6 +682,16 @@ int s2_bridge_read_shm(uint32_t addr, void *out, size_t len, int timeout_ms) {
 
 int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
     (void)freq_mhz; (void)bw_code; (void)out; (void)timeout_ms;
+    return -1;
+}
+
+int s2_bridge_tune_khz(uint32_t khz, uint32_t bw_code, s2_rx_stats *out, int timeout_ms) {
+    (void)khz; (void)bw_code; (void)out; (void)timeout_ms;
+    return -1;
+}
+
+int s2_bridge_port(walk_port *port) {
+    (void)port;
     return -1;
 }
 

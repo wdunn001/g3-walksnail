@@ -2,8 +2,9 @@
  * ap_walksnail.c — Standalone bare-metal Sparrow2 AP firmware of the Walksnail mod (DJI Goggles 3 zv902, fw 01.00.1600).
  *
  * Runs in place of the stock ap.img, next to our own L1C firmware (l1c_walksnail.c); no cp.img. It brings up the DWC3 USB
- * (1209:5332, EP1 OUT 0x01 / EP1 IN 0x81) and does the two commands of include/walk_bridge.h: read memory, tune the
- * receiver. It writes no register for the host and has nothing to send on the air. Taken from upstream's ap_fpvos.c.
+ * (1209:5332, EP1 OUT 0x01 / EP1 IN 0x81) and does the three commands of include/walk_bridge.h: read memory, tune the
+ * receiver, stream windows of the sample ring (ap_stream.h). It writes no register for the host and has nothing to send on
+ * the air. Taken from upstream's ap_fpvos.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -145,21 +146,23 @@ static int is_valid_nf(uint32_t nf) {
     return nf >= 0x08ecu && nf <= 0x0adfu; /* 5470.5..5969.5 MHz */
 }
 
-/* Bandwidth code 5: 22.4 MS/s, else 15.36. All four antennas with bit 12. */
-static uint32_t tune_5g(uint32_t nf, uint32_t bw_arg, uint32_t *out_ms) {
+/* Bandwidth code 5: 22.4 MS/s, else 15.36. All four antennas with bit 12. Bits 16 to 23: a fixed gain (walk_bridge.h).
+ * `freq`: nf, which gives the radio's own grid of whole MHz + 500 kHz, or kHz as they are. */
+static uint32_t tune_5g(uint32_t freq, uint32_t bw_arg, uint32_t *out_ms) {
     uint32_t bw = bw_arg & 0xffu;
     REG32(L1C_CTRL_BASE + 0x90u) = 0u;
     uint32_t t0 = ap_now_ms();
     uint32_t rate = (bw == 5u) ? FPVOS_L1C_RATE_22M4 : FPVOS_L1C_RATE_15M36;
     uint32_t mask = (bw_arg & 0x1000u) ? 0x0fu : 0x03u;
-    uint32_t st = l1c_lite_rpc(FPVOS_L1C_CMD_TUNE, nf, mask | (rate << 8), FPVOS_L1C_GAIN_DB_MAX);
+    uint32_t st = l1c_lite_rpc(FPVOS_L1C_CMD_TUNE, freq, mask | (rate << 8), (uint32_t)walk_tune_gain(bw_arg, FPVOS_L1C_GAIN_DB_MAX));
     if (st == FPVOS_L1C_OK) {
         ap_calibrate_clock();
         (void)ap_now_ms();
     }
     if (out_ms) *out_ms = (uint32_t)(ap_now_ms() - t0);
     volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
-    return (st == FPVOS_L1C_OK) ? (mb->cur_nf & 0xffffu) : 0u;
+    if (st != FPVOS_L1C_OK) return 0u;
+    return freq < 0x10000u ? (mb->cur_nf & 0xffffu) : mb->center_khz;
 }
 
 static void fill_rx_stats(uint32_t out[11], uint32_t second_word) {
@@ -177,7 +180,9 @@ static void fill_rx_stats(uint32_t out[11], uint32_t second_word) {
     out[10] = 0u; /* upstream: whether its search paused the receiver */
 }
 
-static void handle_fpvs_cmd(const struct fpvs_req *req) {
+#include "ap_stream.h"
+
+static void handle_fpvs_cmd(const struct fpvs_req *req, uint32_t len) {
     if (!walk_cmd_allowed(req->cmd)) {
         send_rsp(req->cmd, 0xdead0001u, NULL, 0u);
         return;
@@ -192,8 +197,12 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
         send_rsp(req->cmd, 0u, g_scratch, req->a1);
         return;
     }
-    const uint32_t nf = req->a0 & 0xffffu;
-    if (!is_valid_nf(nf)) {
+    if (req->cmd == FPVS_CMD_STREAM) {
+        stream_command(req, len);
+        return;
+    }
+    const uint32_t nf = req->a0;
+    if (!is_valid_nf(nf) && (nf < FPVOS_L1C_BAND4_LO_MIN_KHZ || nf > FPVOS_L1C_BAND4_LO_MAX_KHZ)) {
         send_rsp(req->cmd, 0xe0000003u, NULL, 0u);
         return;
     }
@@ -221,7 +230,7 @@ int main(void) {
             if (g_usb.ep1_out_len >= sizeof(struct fpvs_req)) {
                 const volatile uint32_t *rw = (const volatile uint32_t *)(uintptr_t)g_usb.dma->bulk_rx_buf;
                 const struct fpvs_req req = { rw[0], rw[1], rw[2], rw[3] };
-                if (req.magic == FPVS_MAGIC) handle_fpvs_cmd(&req);
+                if (req.magic == FPVS_MAGIC) handle_fpvs_cmd(&req, g_usb.ep1_out_len);
             }
         }
         if (!g_usb.ep1_out_busy && !g_usb.ep1_out_done) (void)s2_dwc3_bulk_rx_arm(&g_usb, RX_ARM);

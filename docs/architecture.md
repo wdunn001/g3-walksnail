@@ -1,13 +1,16 @@
 # Architecture
 
-The shell of a Walksnail Avatar receive mod, made from the fpvOS mod. It decodes nothing from the air yet. Its receiver is built in, but gets no samples: `docs/avatar-rx.md`.
+A Walksnail Avatar receive mod in the making, from the fpvOS mod. Samples go from the radio to a receiver (`docs/avatar-rx.md`) or to a file
+(`docs/walkiq.md`). `docs/link.md` describes the way they take. None of it has run on goggles, and the receiver is too slow for live video there.
 
 ## Parts
 
 ```text
-AP (M7)   dsp/m7/ap_walksnail.c        USB to the goggles' Linux: read shared memory, tune. Nothing else.
-L1C (M7)  dsp/m7/l1c_walksnail.c       tunes the RFIC, sets gains, fills the IQ ring. Mailbox: include/fpvos_l1c_lite.h
-Linux     service/walk_join.c          loads both, tunes, feeds the receiver, restores DJI's firmware
+AP (M7)   dsp/m7/ap_walksnail.c        USB to the goggles' Linux: read shared memory, tune, stream windows of the IQ ring (ap_stream.h)
+L1C (M7)  dsp/m7/l1c_walksnail.c       tunes the RFIC, controls the gain by those windows, fills the IQ ring. Mailbox: include/fpvos_l1c_lite.h
+Linux     service/walk_join.c          loads both, tunes, feeds the receiver, restores DJI's firmware; `record`, `decode`
+          service/walk_feed.c, _link.c reads USB in a thread; follows the bursts (walk_track.c), unpacks samples
+          service/walk_record.c        windows to a file and back; tools/walkiq.py reads them on a PC
           include/walk_receiver.h      what a receiver implements: IQ or DSP results in, HEVC access units and OSD out
           service/walk_pipeline.c      those access units to the hardware decoder and the video plane
           service/fpvos_session.c      supervisor: one session at a time, restarts, stock restore
@@ -19,17 +22,15 @@ UI        preload/, channels.c         Select Aircraft row, OSD, recording, chan
 
 ## Missing for a receiver
 
-- `service/avatar_receiver.c` is what `join` opens: it wants 22.4 MS/s on up to four antennas. Nothing calls its `push_iq` yet. It is the
-  reference in plain C; whether the goggles' CPU could keep up with it was not measured, and the DSP is to do most of its work.
-- No transport of IQ samples or DSP results at 22.4 MS/s from the radio to Linux. The L1C's interrupt-driven
-  publisher of upstream only fits blocks of 15.36 MS/s and was removed.
+- Speed. `service/avatar_receiver.c` is the reference in plain C, and needs at least 7 times what one core of the goggles has, for one antenna
+  (`docs/link.md`). The DSP is to do most of its work; then its results travel in place of samples.
 - No CEVA DSP image. The toolchain stays in `dsp/ceva/sdk/`.
-- The channel frequencies are upstream's, as placeholders.
+- Any proof on goggles. `docs/link.md` lists what has to be asked of them.
 
 ## No transmit
 
 - The L1C has no transmit code, no TX DAC bring-up, and its RFIC write function refuses a bank 0 TX enable.
-- The AP and the Linux side pass two bridge commands only: `walk_cmd_allowed()` in `include/walk_bridge.h`.
+- The AP and the Linux side pass three bridge commands only, none of which writes or sends: `walk_cmd_allowed()` in `include/walk_bridge.h`.
 - `test/walk_notx_test.py` scans every source that gets built. `test/walk_l1c_notx_test.c` runs the L1C against a
   fake register file, with every mailbox order, and checks what it wrote.
 

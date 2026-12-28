@@ -4,6 +4,8 @@
  * Subcommands:
  *   session      What the menu starts: the receiver until another aircraft is chosen (fpvos_session.c)
  *   join         The receiver process the session starts (walk_join.c)
+ *   record       Samples from the radio to a file (docs/walkiq.md)
+ *   decode FILE  Such a recording through the receiver, without the radio: how long each burst takes (--out=FILE.h265)
  *   replay FILE  A recorded Annex-B HEVC file on the video plane, without the radio (--fps=N)
  *   stock        Restore DJI's stock O4 radio firmware (resets Sparrow2 + restarts dji_sdrs_agent)
  *   panel-guard  The panel's own timing again (panel_out.c)
@@ -169,11 +171,12 @@ int main(int argc, char **argv) {
 
     if (!strcmp(cmd, "session")) return cmd_session(argc, argv);
     if (!strcmp(cmd, "replay")) return cmd_replay(argc, argv);
+    if (!strcmp(cmd, "decode")) return cmd_decode(argc, argv);
     if (!strcmp(cmd, "panel-guard")) return panel_out_guard_main(fpvos_video_panel_reset);
     if (!strcmp(cmd, "osd-test")) return cmd_osd_test(argc, argv);
 
-    const int join = !strcmp(cmd, "join"), stock = !strcmp(cmd, "stock");
-    if (join || stock) {
+    const int join = !strcmp(cmd, "join"), stock = !strcmp(cmd, "stock"), record = !strcmp(cmd, "record");
+    if (join || stock || record) {
         const char *why = NULL;
         const int child = join && argc > 2 && !strcmp(argv[2], "--session"); /* has the session's lock */
         if (child && !fpvos_radio_claimed()) {
@@ -185,9 +188,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (child) fpvos_session_status_on();
+        if (record) return cmd_record(argc, argv);
         return join ? cmd_join(argc, argv) : fpvos_radio_stock() == 0 ? 0 : 1;
     }
 
-    fprintf(stderr, "usage: walksnail_view session|join --channel=N|replay <file>|osd-test|stock\n");
+    fprintf(stderr, "usage: walksnail_view session|join --channel=N|record --channel=N --out=FILE|decode <file>|replay <file>|osd-test|stock\n");
     return 2;
 }
