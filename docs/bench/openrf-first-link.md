@@ -15,14 +15,16 @@ Nothing has been run against a radio or a VTX yet.
 
 ## Before you start
 
-**This transmits.** To get video, the adapter imitates goggles from Start until Stop [upstream].
+**Binding transmits, and so does running the link.** The adapter imitates goggles from the moment
+you press **Start binding** (under **Bind a VTX**), and from **Start** until **Stop** [upstream].
+Everything in this list applies before you press either button.
 
 - Put an antenna or a 50 ohm load on every antenna port of the adapter and the VTX before
   applying power.
 - Run a fan on the VTX the whole time it is powered.
 - Check that you may transmit on 5.8 GHz where you are. The radio packets are 40 MHz wide
-  around the selected channel [upstream], so look at the whole width. No local rules have been
-  checked for this document.
+  around the selected channel [upstream], so look at the whole width, for binding too. No local
+  rules have been checked for this document.
 - Only your own VTX. Nobody flying nearby. Props off if the VTX is on an aircraft.
 - Do not change any VTX setting. The VTX stores settings permanently and does not check the
   values [upstream]. In the window, leave every VTX slider and menu alone (picture size, VTX
@@ -124,28 +126,49 @@ offers to allow USB access, decline: that writes a permanent rule under `/etc`.
 
 ## Run
 
-1. Antennas on both devices, fan running on the VTX, any Avatar goggles switched off. Put the
-   adapter 1 to 2 m from the VTX (our suggestion). Power the VTX.
-2. Start the window:
+Use path A. Path B is only for someone who owns Walksnail Avatar goggles that are already bound to
+this VTX. DJI Goggles 3 are not Avatar goggles and cannot be used for path B.
 
-   ```
-   mkdir -p ~/openrf-bench-results
-   toolbox run -c openrf ~/dev/openrf-bench/build-pc/avatar-openrx-gui \
-       --assets ~/dev/openrf-bench/app/src/main/assets 2>&1 | tee ~/openrf-bench-results/window.log
-   ```
+Start the window (this is the same for both paths):
 
-3. Link it, one of two ways. Both use texts from the window itself.
-   - **No Avatar goggles:** choose **Bind a VTX**, then **Start binding**. Press the bind button
-     on the VTX only when the window says so. Read the warning about binding above first.
-   - **You have Avatar goggles bound to this VTX:** choose **Use my goggles' ID**. Goggles and
-     VTX on, picture in the goggles; the program only listens. Then switch the goggles off. This
-     leaves the VTX's binding as it is.
-4. Press **Start** and wait about 40 seconds.
-5. Press **F3** for receiver details, **Ctrl+R** to record.
-6. After about five minutes, stop recording, press **Stop**, close the window, then power off the
+```
+mkdir -p ~/openrf-bench-results
+toolbox run -c openrf ~/dev/openrf-bench/build-pc/avatar-openrx-gui \
+    --assets ~/dev/openrf-bench/app/src/main/assets 2>&1 | tee ~/openrf-bench-results/window.log
+```
+
+### Path A: bind the VTX (no Avatar goggles)
+
+This transmits, and it replaces the VTX's stored pairing. Read **Before you start** first.
+
+1. Check that you may transmit on the selected channel (5839 MHz unless you changed it).
+2. Fit antennas or 50 ohm loads on every port of the adapter and the VTX. Then start the fan on
+   the VTX.
+3. Keep any Avatar goggles off. Put the adapter 1 to 2 m from the VTX (our suggestion). Power the
+   VTX.
+4. In the window, choose **Bind a VTX**, then **Start binding**. The adapter may need about 40
+   seconds to start. Press the bind button on the VTX only when the window says so.
+
+### Path B: use your Avatar goggles' ID
+
+This leaves the VTX's binding as it is. Reading the ID only listens; **Start** afterwards
+transmits.
+
+1. Check that you may transmit on the channel your goggles use.
+2. Fit antennas or 50 ohm loads on every port of the adapter and the VTX, and on the goggles. Then
+   start the fan on the VTX.
+3. Switch the goggles and the VTX **on** and wait for the picture in the goggles.
+4. In the window, choose **Use my goggles' ID**. It listens and sends nothing.
+5. When it reports your goggles and VTX, **switch the goggles off** before pressing **Start**.
+
+### Both paths, once linked
+
+1. With all goggles off, press **Start** and wait about 40 seconds.
+2. Press **F3** for receiver details, **Ctrl+R** to record.
+3. After about five minutes, stop recording, press **Stop**, close the window, then power off the
    VTX. The VTX stops video 2 to 3 s after the adapter stops calling.
 
-If it does not link: switch the VTX off and on and try again. Then try the other listed channels
+If it does not link: switch the VTX off and on and repeat your path. Then try the other listed channels
 [unverified: we do not know which channel your VTX is on, or whether binding depends on it].
 Do not raise adapter power as a first step, and do not change VTX settings.
 
@@ -180,7 +203,7 @@ undocumented [unverified]. Do not remove a VTX antenna to find out.
    sudo udevadm control --reload
    ```
 
-3. If you have Avatar goggles and used **Bind a VTX**, bind the VTX to them again.
+3. If you have Avatar goggles and used path A, bind the VTX to them again.
 4. When finished with the bench work: `toolbox rm -f openrf`, then delete `~/dev/openrf-bench`.
    The window keeps its IDs and settings in `avatar-openrx/window.ini`, probably under
    `~/.config`. Keep it if you want to reconnect without binding again.
