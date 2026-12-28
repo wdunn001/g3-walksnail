@@ -1,6 +1,6 @@
 # Architecture
 
-The shell of a Walksnail Avatar receive mod, made from the fpvOS mod. It decodes nothing from the air yet.
+The shell of a Walksnail Avatar receive mod, made from the fpvOS mod. It decodes nothing from the air yet. The receiver written for it runs on a host only: `docs/avatar-rx.md`.
 
 ## Parts
 
