@@ -41,16 +41,36 @@ static void take_unit(const uint8_t *p, size_t n) {
     free(own);
 }
 
+/* What the pipeline's receiver was given so far. The receiver changes nothing, so every picture is a piece of it, behind the one before: one that is too long
+ * shows here, though the receiver's buffer goes on behind it */
+static uint8_t *g_in;
+static size_t g_in_n, g_in_at;
+
+static void take_piece(const uint8_t *p, size_t n) {
+    take_unit(p, n);
+    assert(g_in);
+    const uint8_t *at = memmem(g_in + g_in_at, g_in_n - g_in_at, p, n);
+    assert(at);
+    g_in_at = (size_t)(at - g_in) + n;
+}
+
 /* ---- mock video plane (walk_pipeline_test.c) ---- */
 static struct {
     int opened, fail_open, fail_next;
+    uint8_t *got; /* what was submitted, if somebody wants it */
+    size_t got_n, got_room;
     int width, height;
     unsigned submit_ok;
 } M;
 
+static unsigned g_open_failed;
+
 fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui, int strips) {
     assert(codec == FPVOS_CODEC_HEVC && hide_gui == 1 && strips == 1);
-    if (M.fail_open) return NULL;
+    if (M.fail_open) {
+        g_open_failed++;
+        return NULL;
+    }
     M.opened++;
     M.width = width;
     M.height = height;
@@ -61,12 +81,17 @@ void fpvos_video_show_ui(fpvos_video_out *v, int show) { (void)v; (void)show; }
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us) {
     (void)v;
     (void)pts_us;
-    take_unit(au, len);
+    take_piece(au, len);
     if (M.fail_next) {
         M.fail_next--;
         return -1;
     }
     M.submit_ok++;
+    if (M.got) {
+        assert(M.got_n + len <= M.got_room);
+        memcpy(M.got + M.got_n, au, len);
+        M.got_n += len;
+    }
     return 0;
 }
 static fpvos_osd_link OSD;
@@ -75,9 +100,11 @@ void fpvos_osd_link_screen(fpvos_osd_link *l, const walk_osd_screen *s) { (void)
 static uint64_t g_now;
 static uint64_t now_us(void) { return g_now += 16667; }
 
+/* c: the video that cuts, if it is known. Its buffer is much larger than what is in it */
 static void on_au(void *c, const uint8_t *p, size_t n, int k) {
-    (void)c;
+    const avatar_video *v = c;
     (void)k;
+    assert(!v || (p == v->buf && n <= v->len));
     take_unit(p, n);
     g_units++;
 }
@@ -88,8 +115,8 @@ static void on_osd_sink(void *c, const walk_osd_screen *s) {
 }
 static void on_telem(void *c, const walk_telemetry *t) { (void)c; (void)t; }
 
-static walk_sink null_sink(void) {
-    return (walk_sink){ .access_unit = on_au, .osd = on_osd_sink, .telemetry = on_telem };
+static walk_sink sink_of(avatar_video *v) {
+    return (walk_sink){ .ctx = v, .access_unit = on_au, .osd = on_osd_sink, .telemetry = on_telem };
 }
 
 /* ---- synthetic HEVC (avatar_stream_test.c) ---- */
@@ -175,8 +202,8 @@ static void damage_sps(uint8_t *p, size_t n) {
 }
 
 static void scenario_overflow_room(void) {
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     v.open = 1;
     static uint8_t chunk[4096];
@@ -193,8 +220,8 @@ static void scenario_overflow_room(void) {
 }
 
 static void scenario_sei_partial(void) {
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     v.open = 1;
     static uint8_t buf[1 << 16];
@@ -209,8 +236,8 @@ static void scenario_direct_video(void) {
     static uint8_t raw[1 << 18];
     size_t n = 0;
     for (int k = 0; k < 6; k++) n += picture(raw + n, k % 3 == 0, 120 + rnd(200));
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     for (size_t at = 0; at < n;) {
         const size_t piece = 1u + rnd(500);
@@ -284,7 +311,7 @@ static void scenario_stream(void) {
     static uint8_t vid[1 << 16], blk[AVATAR_PARTS_MAX * AVATAR_PART];
     const size_t vn = picture(vid, 1, 150);
     avatar_stream st;
-    walk_sink sink = null_sink();
+    walk_sink sink = sink_of(&st.video);
     assert(!avatar_stream_init(&st, &sink));
     block(blk, 16, 1, NULL, 0, vid, vn);
     const uint64_t all16 = all_good(16);
@@ -339,7 +366,9 @@ static void feed_hevc(walk_pipeline *p, const uint8_t *data, size_t len, size_t 
     const walk_sink sink = walk_pipeline_sink(p);
     const walk_receiver_ops *ops = walk_receiver_file();
     void *rx = ops->open(&sink);
-    assert(rx);
+    g_in = malloc(len);
+    g_in_n = g_in_at = 0;
+    assert(rx && g_in);
     for (size_t at = 0; at < len;) {
         if (drop_len && at >= drop_at && at < drop_at + drop_len) {
             at = drop_at + drop_len;
@@ -349,11 +378,15 @@ static void feed_hevc(walk_pipeline *p, const uint8_t *data, size_t len, size_t 
         if (drop_len && at < drop_at && at + span > drop_at) span = drop_at - at;
         const size_t m = span < piece ? span : piece;
         const walk_dsp_result r = { .type = WALK_DSP_HEVC_BYTES, .data = data + at, .len = m };
+        memcpy(g_in + g_in_n, data + at, m);
+        g_in_n += m;
         assert(ops->push_dsp(rx, &r) == 0);
         at += m;
     }
     ops->flush(rx);
     ops->close(rx);
+    free(g_in);
+    g_in = NULL;
 }
 
 static void load_file(const char *path, uint8_t **out, size_t *n) {
@@ -376,7 +409,13 @@ static void scenario_pipeline_files(void) {
     memset(&M, 0, sizeof M);
     walk_pipeline pipe;
     walk_pipeline_init(&pipe, &OSD, 0, now_us);
+    M.got = malloc(n720);
+    M.got_room = n720;
+    assert(M.got);
     feed_hevc(&pipe, p720, n720, 17, 0, 0);
+    assert(M.got_n == n720 && !memcmp(M.got, p720, n720)); /* cut into pictures, and nothing lost or added */
+    free(M.got);
+    M.got = NULL;
     /* size change on a later keyframe */
     feed_hevc(&pipe, p1080, n1080, 4096, 0, 0);
     walk_pipeline_close(&pipe);
@@ -445,8 +484,8 @@ static void scenario_param_splits(void) {
     n += nal(buf + n, 34, 0, 0, 6);
     n += nal(buf + n, 19, 1, 0, 80);
     n += nal(buf + n, 32, 0, 0, 8);
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     v.open = 1;
     avatar_video_push(&v, buf, n);
@@ -457,8 +496,8 @@ static void scenario_param_splits(void) {
 static void scenario_unit_drop(void) {
     static uint8_t raw[4096];
     const size_t n = picture(raw, 0, 200); /* P picture */
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     avatar_video_push(&v, raw, n);
     avatar_video_flush(&v);
@@ -466,8 +505,8 @@ static void scenario_unit_drop(void) {
 }
 
 static void scenario_pre_start_bytes(void) {
-    walk_sink s = null_sink();
     avatar_video v;
+    walk_sink s = sink_of(&v);
     assert(!avatar_video_init(&v, &s));
     static const uint8_t junk[] = { 'g', 0, 0, 0, 1, 19, 1, 0, 0 };
     avatar_video_push(&v, junk, sizeof junk);
@@ -554,7 +593,7 @@ static void fuzz_round_pipeline(unsigned r) {
 
 static void run_seed(uint64_t seed, unsigned rounds) {
     g_s = seed;
-    g_units = g_osd = 0;
+    g_units = g_osd = g_open_failed = 0;
     scenario_overflow_room();
     scenario_sei_partial();
     scenario_pre_start_bytes();
@@ -569,7 +608,7 @@ static void run_seed(uint64_t seed, unsigned rounds) {
     avatar_stream_fuzz_hit a0 = *avatar_stream_fuzz_hits();
     walk_pipeline_fuzz_hit w0 = *walk_pipeline_fuzz_hits();
     avatar_stream st;
-    walk_sink s = null_sink();
+    walk_sink s = sink_of(&st.video);
     assert(!avatar_stream_init(&st, &s));
     uint8_t seq = 42;
     for (unsigned r = 0; r < rounds; r++) fuzz_round_stream(&st, &seq, r);
@@ -591,6 +630,7 @@ static void run_seed(uint64_t seed, unsigned rounds) {
     assert(w1->submit_ok > w0.submit_ok);
     assert(w1->drop_submit_fail > w0.drop_submit_fail);
     assert(w1->size_change_fail > w0.size_change_fail);
+    assert(g_open_failed > 0u); /* only the random rounds have that */
 }
 
 #define NEED(F) assert((F) > 0u && "never reached " #F)
