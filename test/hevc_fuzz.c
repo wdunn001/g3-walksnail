@@ -31,6 +31,16 @@ static uint32_t rnd(uint32_t n) {
 
 static uint64_t all_good(int words) { return words == 64 ? ~0ull : ((1ull << words) - 1ull); }
 
+/* A copy exactly as long as said, so that reading all of it is checked */
+static void take_unit(const uint8_t *p, size_t n) {
+    assert(n >= 3u);
+    uint8_t *own = malloc(n);
+    assert(own);
+    memcpy(own, p, n);
+    assert(!own[0] && !own[1] && (own[2] == 1u || (n > 3u && !own[2] && own[3] == 1u)));
+    free(own);
+}
+
 /* ---- mock video plane (walk_pipeline_test.c) ---- */
 static struct {
     int opened, fail_open, fail_next;
@@ -50,9 +60,8 @@ void fpvos_video_close(fpvos_video_out *v) { (void)v; }
 void fpvos_video_show_ui(fpvos_video_out *v, int show) { (void)v; (void)show; }
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us) {
     (void)v;
-    (void)au;
-    (void)len;
     (void)pts_us;
+    take_unit(au, len);
     if (M.fail_next) {
         M.fail_next--;
         return -1;
@@ -68,9 +77,8 @@ static uint64_t now_us(void) { return g_now += 16667; }
 
 static void on_au(void *c, const uint8_t *p, size_t n, int k) {
     (void)c;
-    (void)p;
-    (void)n;
     (void)k;
+    take_unit(p, n);
     g_units++;
 }
 static void on_osd_sink(void *c, const walk_osd_screen *s) {
@@ -166,7 +174,7 @@ static void damage_sps(uint8_t *p, size_t n) {
     }
 }
 
-static void regression_overflow_room(void) {
+static void scenario_overflow_room(void) {
     walk_sink s = null_sink();
     avatar_video v;
     assert(!avatar_video_init(&v, &s));
@@ -184,7 +192,7 @@ static void regression_overflow_room(void) {
     avatar_video_free(&v);
 }
 
-static void regression_sei_partial(void) {
+static void scenario_sei_partial(void) {
     walk_sink s = null_sink();
     avatar_video v;
     assert(!avatar_video_init(&v, &s));
@@ -476,7 +484,7 @@ static void fuzz_round_stream(avatar_stream *st, uint8_t *seq, unsigned r) {
     const int parts = 10 + (int)rnd(AVATAR_PARTS_MAX - 9);
     const int words = 2 * parts;
     const size_t room = (size_t)parts * AVATAR_PART_BYTES;
-    const int key = (r % 5u) == 0u;
+    const int key = rnd(3u) == 0u;
     size_t vn = picture(vid, key, 80 + rnd(220));
     const unsigned mode = r % 5u;
     if (mode == 0 && vn > 24) vn -= 1u + rnd((uint32_t)(vn / 3u));
@@ -503,17 +511,21 @@ static void fuzz_round_stream(avatar_stream *st, uint8_t *seq, unsigned r) {
     (*seq)++;
 }
 
+static uint8_t *g_real[2]; /* test/data: 720p, 1080p */
+static size_t g_real_n[2];
+enum { TAKEN = 1 << 16 }; /* of a real stream: its parameter sets and the first pictures */
+
 static void fuzz_round_pipeline(unsigned r) {
-    static uint8_t raw[1 << 15], mut[1 << 15];
-    size_t n = picture(raw, 1, 100 + rnd(180));
-    assert(n <= sizeof raw);
-    memcpy(mut, raw, n);
+    static uint8_t mut[TAKEN];
+    const unsigned which = rnd(2u);
+    size_t n = g_real_n[which] < TAKEN ? g_real_n[which] : TAKEN;
+    memcpy(mut, g_real[which], n);
     size_t drop_at = 0, drop_len = 0;
     switch (r % 5u) {
     case 0:
         break;
     case 1:
-        if (n > 24) n -= 1u + rnd((uint32_t)(n / 4u));
+        n -= 1u + rnd((uint32_t)(n / 4u));
         break;
     case 2:
         flip_bits(mut, n, 4 + rnd(9));
@@ -522,20 +534,20 @@ static void fuzz_round_pipeline(unsigned r) {
         mutate_nal_types(mut, n, 0x31u + r);
         break;
     default:
-        damage_sps(mut, n);
-        if (n > 32) {
-            drop_at = n / 3u;
-            drop_len = 4u + rnd(24);
-        }
+        if (rnd(2u)) damage_sps(mut, n);
+        drop_at = n / 3u;
+        drop_len = 4u + rnd(24);
         break;
     }
     walk_pipeline pipe;
     memset(&M, 0, sizeof M);
+    M.fail_open = r % 11u == 7u;
+    M.fail_next = r % 7u == 3u ? 2 : 0;
     walk_pipeline_init(&pipe, &OSD, 0, now_us);
     feed_hevc(&pipe, mut, n, 1u + rnd(320), drop_at, drop_len);
-    if (r % 4u == 0u) {
-        const size_t pn = picture(mut, 0, 80 + rnd(120));
-        feed_hevc(&pipe, mut, pn, 3u + rnd(64), 0, 0);
+    if (r % 4u == 0u) { /* the other size after it */
+        const size_t m = g_real_n[!which] < TAKEN ? g_real_n[!which] : TAKEN;
+        feed_hevc(&pipe, g_real[!which], m, 3u + rnd(640), 0, 0);
     }
     walk_pipeline_close(&pipe);
 }
@@ -543,8 +555,8 @@ static void fuzz_round_pipeline(unsigned r) {
 static void run_seed(uint64_t seed, unsigned rounds) {
     g_s = seed;
     g_units = g_osd = 0;
-    regression_overflow_room();
-    regression_sei_partial();
+    scenario_overflow_room();
+    scenario_sei_partial();
     scenario_pre_start_bytes();
     scenario_unit_drop();
     scenario_param_splits();
@@ -571,11 +583,17 @@ static void run_seed(uint64_t seed, unsigned rounds) {
     assert(a1->incomplete > a0.incomplete);
     assert(a1->part_lost > a0.part_lost);
     assert(w1->drop_idle > w0.drop_idle);
-    assert(g_units > 0u);
-    assert(g_osd > 0u);
+    /* the deep paths, by the random rounds alone: what the scenarios above did is not counted */
+    assert(a1->unit_open > a0.unit_open);
+    assert(a1->unit_hurt > a0.unit_hurt);
+    assert(a1->msg_ok > a0.msg_ok);
+    assert(w1->video_open > w0.video_open);
+    assert(w1->submit_ok > w0.submit_ok);
+    assert(w1->drop_submit_fail > w0.drop_submit_fail);
+    assert(w1->size_change_fail > w0.size_change_fail);
 }
 
-#define NEED(F) assert((F) > 0u && "fuzz never reached " #F)
+#define NEED(F) assert((F) > 0u && "never reached " #F)
 
 static void assert_hits(void) {
     const avatar_stream_fuzz_hit *a = avatar_stream_fuzz_hits();
@@ -630,8 +648,12 @@ int main(int argc, char **argv) {
     avatar_stream_fuzz_hit_reset();
     walk_pipeline_fuzz_hit_reset();
     static const uint64_t seeds[SEEDS] = { 0x9e3779b97f4a7c15ull, 0xc0ffee00deadbeefull, 0x243f6a8885a308d3ull };
+    load_file("test/data/testsrc-720p.h265", &g_real[0], &g_real_n[0]);
+    load_file("test/data/testsrc-1080p.h265", &g_real[1], &g_real_n[1]);
     for (unsigned s = 0; s < SEEDS; s++) run_seed(seeds[s], rounds);
     assert_hits();
+    free(g_real[0]);
+    free(g_real[1]);
     printf("hevc_fuzz: ok (%u rounds x %u seeds)\n", rounds, SEEDS);
     return 0;
 }
