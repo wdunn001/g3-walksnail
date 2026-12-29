@@ -253,9 +253,12 @@ static void fuzz_round(void *rx, const walk_receiver_ops *ops, unsigned r) {
         assert(p);
         for (size_t i = 0; i < n; i++) p[i] = (uint8_t)rnd(256);
         if (n >= sizeof(walk_rec)) {
-            walk_rec *rec = rec_at(p, n - sizeof(walk_rec));
-            rec->w[WALK_B_MAGIC] = WALK_BLOCK_MAGIC;
-            walk_rec_seal(rec);
+            const uint32_t tail = (uint32_t)((n - sizeof(walk_rec)) & ~(sizeof(uint32_t) - 1u));
+            if (tail + sizeof(walk_rec) <= n) {
+                walk_rec *rec = rec_at(p, tail);
+                rec->w[WALK_B_MAGIC] = WALK_BLOCK_MAGIC;
+                walk_rec_seal(rec);
+            }
         }
         push_dsp(rx, ops, p, n, tick_of(at));
         free(p);
