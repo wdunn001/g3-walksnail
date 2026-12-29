@@ -290,7 +290,8 @@ static void run_once(unsigned ms) {
         usleep(50000);
         struct timespec t1;
         clock_gettime(CLOCK_MONOTONIC, &t1);
-        const uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec) / 1000u;
+        /* signed: the nanoseconds alone may have gone down */
+        const uint64_t us = (uint64_t)((int64_t)(t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
         if (us >= end || (atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT &&
                           atomic_load_explicit(&g_sink_units, memory_order_acquire) && atomic_load_explicit(&g_plan_writes, memory_order_acquire)))
             break;
