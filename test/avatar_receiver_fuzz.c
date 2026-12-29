@@ -1,12 +1,14 @@
 /*
  * avatar_receiver_fuzz.c — deterministic ASan/UBSan fuzz of walk_receiver_radio() (service/avatar_receiver.c) and the receive path it drives.
  *
- * Structured rounds mix valid sim bursts, hostile IQ timing, and corrupt DSP blocks. Required deep-path counters in avatar_receiver.c must all be non-zero.
+ * Structured rounds mix valid sim bursts with video in them, hostile IQ timing, and corrupt DSP blocks. Fixed scenarios must reach every counter of
+ * avatar_receiver.c, and the random rounds the deep ones again by themselves. A picture that is said to be a whole key picture must be a piece of the video sent.
  *
  * avatar_receiver_fuzz [ROUNDS]
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#define _GNU_SOURCE
 #undef NDEBUG
 #include "avatar_dsp.h"
 #include "avatar_receiver_fuzz.h"
@@ -25,7 +27,7 @@
 enum { RX_ROOM = 3u * AVATAR_BURST, IQ_PAD = RX_ROOM + 512u };
 
 static uint32_t g_rng;
-static unsigned g_telem;
+static unsigned g_telem, g_units, g_keys;
 static int32_t g_quality;
 
 static uint32_t rnd32(void) {
@@ -48,11 +50,48 @@ static void on_telem(void *c, const walk_telemetry *t) {
     g_telem++;
 }
 
+/* The video that is sent, over and over: its bytes twice in a row, so that every piece of it is in one place */
+static uint8_t *g_video;
+static size_t g_video_n, g_video_at;
+static uint8_t g_video_seq;
+
+static void video_load(void) {
+    FILE *f = fopen("test/data/testsrc-720p.h265", "rb");
+    assert(f && !fseek(f, 0, SEEK_END));
+    const long n = ftell(f);
+    rewind(f);
+    assert(n > 0);
+    g_video_n = (size_t)n;
+    g_video = malloc(2u * g_video_n);
+    assert(g_video && fread(g_video, 1, g_video_n, f) == g_video_n);
+    fclose(f);
+    memcpy(g_video + g_video_n, g_video, g_video_n);
+}
+
 static void on_au(void *c, const uint8_t *p, size_t n, int k) {
     (void)c;
-    (void)p;
-    (void)n;
-    (void)k;
+    uint8_t *own = malloc(n); /* exactly as long as said, so that all of it is read */
+    assert(n && own);
+    memcpy(own, p, n);
+    g_units++;
+    if (k) {
+        g_keys++;
+        assert(memmem(g_video, 2u * g_video_n, own, n));
+    }
+    free(own);
+}
+
+/* The next pieces of the video in a burst's blocks, as the VTX has them: parts of 288 bytes, 8 of them the block's number and what is in it */
+static void video_put(sim_burst *b) {
+    const size_t room = (size_t)avatar_mod_words(b->mod) / 2u * 280u;
+    for (int k = 0; k < AVATAR_BLOCKS; k++, g_video_seq++) {
+        for (size_t p = 0; p < room / 280u; p++) {
+            const uint8_t head[8] = { g_video_seq, (uint8_t)(room >> 8), (uint8_t)room, 0, 0, 0, 0, 0x5a };
+            memcpy(b->data[k] + 288u * p, head, 8);
+            memcpy(b->data[k] + 288u * p + 8u, g_video + g_video_at, 280u);
+            g_video_at = (g_video_at + 280u) % g_video_n;
+        }
+    }
 }
 
 static void on_osd(void *c, const walk_osd_screen *s) {
@@ -127,6 +166,14 @@ static size_t seal_dsp(uint8_t *buf, size_t cap, uint32_t dsp_nyb, unsigned bloc
     return body + sizeof(walk_rec);
 }
 
+/* Of which window the block is, and where the burst's start signal was in it */
+static void burst_of(uint8_t *buf, size_t len, uint32_t seq, uint32_t start) {
+    walk_rec *r = rec_at(buf, (uint32_t)(len - sizeof(walk_rec)));
+    r->w[WALK_B_SEQ] = seq;
+    r->w[WALK_B_START] = start;
+    walk_rec_seal(r);
+}
+
 static void push_dsp(void *rx, const walk_receiver_ops *ops, uint8_t *pkt, size_t len, uint32_t tick) {
     const walk_dsp_result r = { .type = WALK_DSP_AVATAR, .data = pkt, .len = len, .tick = tick };
     (void)ops->push_dsp(rx, &r);
@@ -145,6 +192,7 @@ static void sim_one_burst(void *rx, const walk_receiver_ops *ops, uint64_t *at, 
     b.mod = (avatar_mod)(AVATAR_QPSK + rnd(3));
     b.ports = 1 + (int)rnd(2);
     sim_random(&b, &sr);
+    if (rnd(4u)) video_put(&b); /* else noise in good words */
     sim_send(&b, &sr, out);
     sim_path way;
     sim_path_plain(&way, snr);
@@ -271,6 +319,37 @@ static void scenario_dsp_ok_and_telem(void *rx, const walk_receiver_ops *ops) {
     push_dsp(rx, ops, buf, len, tick_of(at));
 }
 
+/* A burst's blocks: all four; with one missing; one twice; of another window; and a block that no burst has */
+static void scenario_dsp_bursts(void) {
+    static uint8_t buf[WALK_BLOCKS_MAX];
+    static const struct { uint8_t seq, block; } sent[] = {
+        { 1, 0 }, { 1, 1 }, { 1, 2 }, { 1, 3 }, { 2, 0 }, { 2, 2 }, { 3, 1 }, { 3, 1 }, { 4, 0 }, { 4, 1 }, { 4, 2 }, { 4, 3 },
+    };
+    const walk_sink sink = { .access_unit = on_au, .osd = on_osd, .telemetry = on_telem };
+    const walk_receiver_ops *ops = walk_receiver_radio();
+    void *rx = ops->open(&sink);
+    assert(rx);
+    const avatar_receiver_fuzz_hit before = *avatar_receiver_fuzz_hits();
+    for (size_t i = 0; i < sizeof sent / sizeof *sent; i++) {
+        const size_t len = seal_dsp(buf, sizeof buf, 1u, sent[i].block, 0u, ~0ull, 0xffu, 8u);
+        assert(len);
+        burst_of(buf, len, sent[i].seq, 5000u);
+        const walk_dsp_result r = { .type = WALK_DSP_AVATAR, .data = buf, .len = len, .tick = tick_of(100000u + 160452u * sent[i].seq) };
+        assert(ops->push_dsp(rx, &r) == 0);
+    }
+    const avatar_receiver_fuzz_hit *h = avatar_receiver_fuzz_hits();
+    assert(h->dsp_burst - before.dsp_burst == 2u);
+    assert(h->dsp_part - before.dsp_part == 3u); /* window 2's, and window 3's twice */
+    const size_t len = seal_dsp(buf, sizeof buf, 1u, 0u, 0u, ~0ull, 0xffu, 8u);
+    walk_rec *b = rec_at(buf, (uint32_t)(len - sizeof(walk_rec)));
+    b->w[WALK_B_WHAT] |= AVATAR_BLOCKS;
+    walk_rec_seal(b);
+    const walk_dsp_result r = { .type = WALK_DSP_AVATAR, .data = buf, .len = len, .tick = 0 };
+    assert(ops->push_dsp(rx, &r) < 0);
+    assert(h->dsp_block - before.dsp_block == 1u);
+    ops->close(rx);
+}
+
 /* Regression: 0x40000000 passes times 10 wrapped to INT_MIN as an int, and right words minus that overflowed. The receiver is a
  * new one, so that no pair counted before divides the passes down: every block here says that none is done. */
 static void regression_dsp_passes_wrap(void) {
@@ -321,9 +400,12 @@ static void scenario_force_work_fail(void *rx, const walk_receiver_ops *ops) {
 static void fuzz_round(void *rx, const walk_receiver_ops *ops, unsigned r) {
     uint64_t at = (uint64_t)rnd(1u << 20) + (uint64_t)r * 131u;
     switch (rnd(16u)) {
-    case 0:
-        sim_one_burst(rx, ops, &at, 1 + (int)rnd(4), 4.0 + (double)rnd(30), rnd(3) == 0);
+    case 0: {
+        const int ants = 1 + (int)rnd(4), partial = rnd(3) == 0;
+        const double snr = 4.0 + (double)rnd(30);
+        for (unsigned n = 1u + rnd(3u); n; n--) sim_one_burst(rx, ops, &at, ants, snr, partial); /* some in a row: pictures go over bursts */
         break;
+    }
     case 1:
     case 2: {
         static uint8_t buf[WALK_BLOCKS_MAX];
@@ -339,9 +421,23 @@ static void fuzz_round(void *rx, const walk_receiver_ops *ops, unsigned r) {
                                 passes_pick == 4u ? 0xffffffffu : rnd32();
         const uint64_t good = (uint64_t)rnd32() | ((uint64_t)rnd32() << 32);
         const uint32_t flags = rnd(16u);
-        const size_t len = seal_dsp(buf, sizeof buf, nyb, rnd(4u), flags, good, done, passes);
+        size_t len = seal_dsp(buf, sizeof buf, nyb, rnd(4u), flags, good, done, passes);
         assert(len);
-        push_dsp(rx, ops, buf, len, tick_of(at));
+        /* few windows, so that blocks of one meet; the start signal anywhere */
+        burst_of(buf, len, rnd(3u), rnd(2u) ? rnd(200000u) : rnd32());
+        walk_rec *b = rec_at(buf, (uint32_t)(len - sizeof(walk_rec)));
+        switch (rnd(12u)) {
+        case 0: buf[len - 1u - rnd(sizeof(walk_rec))] ^= (uint8_t)(1u << rnd(8u)); break;
+        case 1: b->w[WALK_B_WHAT] = rnd32(), walk_rec_seal(b); break;
+        case 2: len = rnd((uint32_t)len); break;
+        case 3: b->w[WALK_B_WHAT] += AVATAR_BLOCKS, walk_rec_seal(b); break;
+        default: break;
+        }
+        uint8_t *own = malloc(len + !len); /* no byte more than said */
+        assert(own);
+        memcpy(own, buf, len);
+        push_dsp(rx, ops, own, len, tick_of(at));
+        free(own);
         break;
     }
     default: {
@@ -377,21 +473,25 @@ static void assert_hits(void) {
     NEED(dsp_magic);
     NEED(dsp_bytes);
     NEED(dsp_len);
+    NEED(dsp_block);
     NEED(dsp_ok);
+    NEED(dsp_burst);
+    NEED(dsp_part);
     NEED(flush_path);
     NEED(dsp_how);
 #undef NEED
-    assert(g_telem > 0u);
+    assert(g_telem > 0u && g_units > 0u && g_keys > 0u);
     printf("avatar_receiver_fuzz: hits iq %u gap %u late %u/%u room %u zero %u find %u wait %u fail %u ok %u "
-           "drop %u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u\n",
+           "drop %u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u units %u keys %u\n",
            h->iq_bad, h->gap_restart, h->iq_late_whole, h->iq_late_part, h->iq_room, h->iq_gap_zero, h->work_no_find,
            h->work_wait, h->work_fail, h->work_ok, h->drop_quiet, h->tell_snr, h->tell_dsp, h->dsp_type,
-           h->dsp_short, h->dsp_magic, h->dsp_bytes, h->dsp_len, h->dsp_ok, h->flush_path, h->dsp_how, g_telem);
+           h->dsp_short, h->dsp_magic, h->dsp_bytes, h->dsp_len, h->dsp_ok, h->flush_path, h->dsp_how, g_telem, g_units, g_keys);
 }
 
 static void run_seed(uint32_t seed, unsigned rounds) {
     g_rng = seed;
-    g_telem = 0;
+    g_telem = g_units = g_keys = 0;
+    g_video_at = 0;
     avatar_receiver_fuzz_hit_reset();
     const walk_sink sink = { .access_unit = on_au, .osd = on_osd, .telemetry = on_telem };
     const walk_receiver_ops *ops = walk_receiver_radio();
@@ -412,9 +512,31 @@ static void run_seed(uint32_t seed, unsigned rounds) {
     scenario_flush_partial(rx, ops);
     scenario_force_work_fail(rx, ops);
     scenario_gap_and_room(rx, ops);
+    scenario_dsp_bursts();
+    /* The random rounds have to come to the deep paths by themselves: what the scenarios did is not counted */
+    const avatar_receiver_fuzz_hit was = *avatar_receiver_fuzz_hits(), *now = avatar_receiver_fuzz_hits();
+    const unsigned units = g_units, keys = g_keys, telem = g_telem;
     for (unsigned r = 0; r < rounds; r++) fuzz_round(rx, ops, r);
     ops->flush(rx);
     ops->close(rx);
+#define AGAIN(F) assert(now->F > was.F && "the random rounds never reached " #F)
+    AGAIN(gap_restart);
+    AGAIN(iq_late_whole);
+    AGAIN(iq_late_part);
+    AGAIN(iq_room);
+    AGAIN(iq_gap_zero);
+    AGAIN(work_wait);
+    AGAIN(work_ok);
+    AGAIN(drop_quiet);
+    AGAIN(tell_dsp);
+    AGAIN(dsp_magic);
+    AGAIN(dsp_len);
+    AGAIN(dsp_block);
+    AGAIN(dsp_ok);
+    AGAIN(dsp_part);
+    AGAIN(flush_path);
+#undef AGAIN
+    assert(g_units > units && g_keys > keys && g_telem > telem);
     assert_hits();
 }
 
@@ -422,9 +544,11 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : ROUNDS_DEFAULT;
     g_rng = 1u;
+    video_load();
     regression_dsp_passes_wrap();
     static const uint32_t seeds[SEEDS] = { 0x9e3779b9u, 0xc0ffee00u, 0x243f6a88u };
     for (int s = 0; s < SEEDS; s++) run_seed(seeds[s], rounds);
+    free(g_video);
     printf("avatar_receiver_fuzz: ok (%u rounds x %d seeds)\n", rounds, SEEDS);
     return 0;
 }

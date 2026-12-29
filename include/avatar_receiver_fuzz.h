@@ -26,7 +26,10 @@ typedef struct {
     unsigned dsp_magic;
     unsigned dsp_bytes;
     unsigned dsp_len;
+    unsigned dsp_block;
     unsigned dsp_ok;
+    unsigned dsp_burst;
+    unsigned dsp_part;
     unsigned flush_path;
     unsigned dsp_how;
 } avatar_receiver_fuzz_hit;
