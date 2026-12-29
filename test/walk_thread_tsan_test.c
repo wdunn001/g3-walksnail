@@ -3,9 +3,9 @@
  *
  * Built with -fsanitize=thread when available; a clean TSan build means ThreadSanitizer reported no races.
  * Without TSan, the same concurrent pattern runs for WALK_TSAN_MS as a stress test, then asserts minimum progress.
- * Under TSan the feed consumer only walks walk_feed_next/done (and stats polling): walk_link_window and parallel
- * walk_receiver_radio() IQ are too heavy to keep up with the radio sim and would drop windows before liveness checks.
- * Those paths run in the non-TSan stress loop below. pthread_once init races are in walk_avatar_init_tsan_test.c.
+ * Under TSan the parallel walk_receiver_radio() IQ thread is omitted (too heavy with TSan); walk_feed_next/done,
+ * walk_link_window, walk_feed_plan, and stats polling still run on the consumer thread. pthread_once init races are
+ * in walk_avatar_init_tsan_test.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -245,15 +245,10 @@ static void *receiver_loop(void *arg) {
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
         walk_window *w = walk_feed_next(g_feed, 20);
         if (w) {
-#if WALK_TSAN_LITE
-            atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
-            walk_feed_done(g_feed, w);
-#else
             const int changed = walk_link_window(&g_link, w);
             atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
             walk_feed_done(g_feed, w);
             if (changed) (void)walk_feed_plan(g_feed, &g_link.track.plan);
-#endif
             sched_yield();
         }
     }
@@ -360,10 +355,13 @@ static void run_once(unsigned ms) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
         usleep(50000);
+        walk_feed_stats live;
+        walk_feed_stats_get(g_feed, &live);
         struct timespec t1;
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec) / 1000u;
-        if (us >= end) break;
+        const unsigned got = atomic_load_explicit(&g_link_windows, memory_order_acquire);
+        if ((live.windows >= WANT / 2u && got >= WANT / 2u) || us >= end) break;
     }
 
     atomic_store_explicit(&g_threads_stop, 1u, memory_order_release);
@@ -393,10 +391,10 @@ int main(void) {
     video_load();
 
 #if defined(__SANITIZE_THREAD__)
-    const unsigned ms_default = 30000u;
+    const unsigned ms_default = 180000u;
 #elif defined(__clang__) && defined(__has_feature)
 # if __has_feature(thread_sanitizer)
-    const unsigned ms_default = 30000u;
+    const unsigned ms_default = 180000u;
 # else
     const unsigned ms_default = 4000u;
 # endif
