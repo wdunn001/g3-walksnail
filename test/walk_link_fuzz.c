@@ -297,7 +297,8 @@ static void fuzz_parse_round_kind(unsigned kind) {
     load_vector_once();
     if (g_vec && sample_bytes >= 8192u) {
         const size_t off = (size_t)rnd((uint32_t)(g_vec_n > 16384 ? g_vec_n - 16384 : 1));
-        memcpy(body, g_vec + off, sample_bytes < body_k ? sample_bytes : body_k);
+        const size_t want = sample_bytes < body_k ? sample_bytes : body_k;
+        for (size_t i = 0; i < want; i++) body[i] = (uint8_t)g_vec[(off + i) % g_vec_n]; /* a window may be longer than the vector */
     }
     size_t behind = sample_bytes;
     for (unsigned i = 0; i < nblocks && each; i++) {
