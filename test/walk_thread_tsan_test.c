@@ -159,6 +159,7 @@ static void *receiver_loop(void *arg) {
     const walk_sink sink = { NULL, on_au, NULL, NULL };
     walk_link link;
     assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
+    link.follow = 0;
     link.use_dsp = 0;
     walk_plan plan = link.track.plan;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
@@ -205,10 +206,10 @@ static void run_once(unsigned ms) {
     sim_init(1ull * WALK_STREAM_WRAP - 200000u, 999u, air, host);
     assert(!pthread_create(&g_bus.thread, NULL, radio, NULL));
 
-    const walk_plan plan = { .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = PERIOD, .chunks = 31u };
+    const walk_plan plan = { .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = 8u * WALK_CHUNK, .chunks = 8u };
     const walk_port port = { NULL, port_read, port_write, port_close };
     uint32_t status = 0u;
-    g_feed = walk_feed_open(&port, &plan, 4u, &status);
+    g_feed = walk_feed_open(&port, &plan, 60u, &status);
     assert(g_feed && !status);
 
     atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
@@ -248,7 +249,12 @@ int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     (void)avatar_phy_get();
 
-    const unsigned ms = getenv("WALK_TSAN_MS") ? (unsigned)atoi(getenv("WALK_TSAN_MS")) : 4000u;
+#if defined(__SANITIZE_THREAD__)
+    const unsigned ms_default = 30000u;
+#else
+    const unsigned ms_default = 4000u;
+#endif
+    const unsigned ms = getenv("WALK_TSAN_MS") ? (unsigned)atoi(getenv("WALK_TSAN_MS")) : ms_default;
     const unsigned stress = getenv("WALK_TSAN_STRESS") ? (unsigned)atoi(getenv("WALK_TSAN_STRESS")) : 1u;
     for (unsigned r = 0; r < stress; r++) {
         g_vec = malloc((size_t)(2 * BURST));
