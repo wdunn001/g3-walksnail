@@ -219,11 +219,19 @@ int cmd_record(int argc, char **argv) {
 int cmd_decode(int argc, char **argv) {
     const char *in = argc > 2 ? argv[2] : "", *out = NULL;
     for (int i = 3; i < argc; i++) if (!strncmp(argv[i], "--out=", 6)) out = argv[i] + 6;
-    FILE *f = fopen(in, "rb"), *to = out ? fopen(out, "wbx") : NULL;
-    if (!f || (out && !to)) {
-        fprintf(stderr, "decode: %s: %s\n", f ? out : in, strerror(errno));
-        if (f) fclose(f);
+    FILE *f = fopen(in, "rb");
+    if (!f) {
+        fprintf(stderr, "decode: %s: %s\n", in, strerror(errno));
         return 1;
+    }
+    FILE *to = NULL;
+    if (out) {
+        to = fopen(out, "wbx");
+        if (!to) {
+            fprintf(stderr, "decode: %s: %s\n", out, strerror(errno));
+            fclose(f);
+            return 1;
+        }
     }
     walk_decode_result r;
     const int st = walk_decode_file(f, to, &r);

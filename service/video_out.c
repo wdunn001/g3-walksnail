@@ -1343,6 +1343,8 @@ void fpvos_video_close(fpvos_video_out *v) {
     if (hangs) fprintf(stderr, "video_out: the 2D engine or the panel does not answer\n");
     else if (v->enlarge.n)
         printf("video_out: %u pictures enlarged: %.2f ms on average, %.2f at worst\n", v->enlarge.n, (double)v->enlarge.us_sum / v->enlarge.n / 1e3, v->enlarge.us_worst / 1e3);
+    /* A helper that still runs may be inside the engine: then it stays open, and the end of the process takes it back */
+    if (!hangs) fpvos_enlarge_close(&v->enlarge);
 
     if (v->ret_started) pthread_join(v->ret_thread, NULL);
     if (v->disp) {

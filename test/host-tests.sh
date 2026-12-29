@@ -75,4 +75,5 @@ bash test/lane-w-fuzz-rx.sh
 bash test/lane-w-fuzz-link.sh
 bash test/lane-w-fuzz-hevc.sh
 bash test/lane-w-tsan.sh
+bash test/lane-w-leaks.sh
 echo ALL HOST TESTS OK

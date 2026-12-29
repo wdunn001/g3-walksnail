@@ -11,15 +11,19 @@
 #include "fpvos_enlarge.h"
 
 static uint32_t g_width = 1920u;
-static int g_open = 0, g_draws, g_fail_at, g_result_at;
+static int g_open = 0, g_draws, g_fail_at, g_result_at, g_closes, g_destroys;
 static int g_frame_from, g_frame_to;
 static uint32_t g_crop[4], g_to[4]; /* rows, not a whole picture: from here to there. g_crop[3] 0: whole */
 
 int duss_hal_2d_device_open(void *cfg, void **dev);
+int duss_hal_2d_device_close(void *dev);
 int duss_hal_2d_create_instance(void *dev, const uint8_t *cfg, void **inst);
+int duss_hal_2d_destroy_instance(void *inst);
 int duss_hal_2d_draw(void *inst, void *param);
 
 int duss_hal_2d_device_open(void *cfg, void **dev) { assert(cfg); *dev = &g_open; return g_open; }
+int duss_hal_2d_device_close(void *dev) { assert(dev == &g_open && g_destroys == g_closes + 1); g_closes++; return 0; } /* its instance first */
+int duss_hal_2d_destroy_instance(void *inst) { assert(inst == &g_draws); g_destroys++; return 0; }
 int duss_hal_2d_create_instance(void *dev, const uint8_t *cfg, void **inst) {
     assert(dev == &g_open && cfg[0] == 0u && cfg[1] == 1u && cfg[2] == 1u);
     *inst = &g_draws;
@@ -46,6 +50,8 @@ int main(void) {
     assert(!fpvos_enlarge_width(1920, 1080) && !fpvos_enlarge_width(1856, 1044) && !fpvos_enlarge_width(1408, 1056) && !fpvos_enlarge_width(1000, 720));
     g_width = 1440u;
     assert(fpvos_enlarge_open(&e, self, 1440) == 0 && fpvos_enlarge_picture(&e, &g_frame_to, &g_frame_from) == 0);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 1);
     g_width = 1920u, g_draws = 0;
     assert(fpvos_enlarge_open(&e, self, 1920) == 0);
     assert(fpvos_enlarge_picture(&e, &g_frame_to, &g_frame_from) == 0 && fpvos_enlarge_picture(&e, &g_frame_to, &g_frame_from) == 0);
@@ -60,8 +66,12 @@ int main(void) {
     assert(fpvos_enlarge_rows(&e, &g_frame_to, &g_frame_from, 1920, 16, 540, 540) == 0);
     assert(fpvos_enlarge_rows(&e, &g_frame_to, &g_frame_from, 1920, 16, 540, 540) == -5);
     assert(fpvos_enlarge_rows(&e, &g_frame_to, &g_frame_from, 1920, 16, 540, 540) == 7 && e.n == 2u);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 2);
     g_open = -1;
     assert(fpvos_enlarge_open(&e, self, 1920) == -1);
+    fpvos_enlarge_close(&e); /* the handle that the failed call wrote is not given back */
+    assert(g_closes == 2);
     printf("fpvos_enlarge_test: ok\n");
     return 0;
 }

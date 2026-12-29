@@ -24,6 +24,9 @@ static inline int fpvos_enlarge_width(int w, int h) {
 
 typedef struct {
     int    (*draw)(void *, void *);
+    int    (*destroy)(void *);
+    int    (*device_close)(void *);
+    void    *device;
     void    *inst;
     uint32_t width;       /* what they become, by 1080 */
     uint32_t n;           /* pictures */
@@ -33,6 +36,8 @@ typedef struct {
 
 /* `hal`: libduml_hal.so, initialized; `width`: by fpvos_enlarge_width(), 0 if it is only for strips. Returns -1 if there is no engine. One thread only from here on. */
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width);
+/* Gives back the instance and the device, if opened. Safe to call more than once; not while another thread may draw. */
+void fpvos_enlarge_close(fpvos_enlarge *e);
 /* `to`, `from`: DJI's duss_frame_buffer. Waits until it is done; not 0: an error of the engine. */
 int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from);
 /* Rows from_y on of `from`, as they are, to rows to_y on of `to`: `rows` of them, w wide, all even. The same thread and errors */

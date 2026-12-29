@@ -45,6 +45,17 @@ static uint64_t mono_us(void) {
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
+void fpvos_enlarge_close(fpvos_enlarge *e) {
+    if (!e) return;
+    if (e->inst && e->destroy) (void)e->destroy(e->inst);
+    if (e->device && e->device_close) (void)e->device_close(e->device);
+    e->draw = NULL;
+    e->destroy = NULL;
+    e->device_close = NULL;
+    e->device = NULL;
+    e->inst = NULL;
+}
+
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memset(e, 0, sizeof *e);
     e->width = (uint32_t)width;
@@ -54,13 +65,26 @@ int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memcpy(&e->draw, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_open");
     memcpy(&device_open, &p, sizeof p);
+    /* Both as dji-goggles-3-dangy-ofdm view/c2d.c calls them. Not tried on goggles by us; where one is missing, it is left out */
+    p = dlsym(hal, "duss_hal_2d_destroy_instance");
+    memcpy(&e->destroy, &p, sizeof p);
+    p = dlsym(hal, "duss_hal_2d_device_close");
+    memcpy(&e->device_close, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_create_instance");
     memcpy(&create, &p, sizeof p);
     static uint64_t zero;
     static const uint8_t config[4] = { 0u, 1u, 1u }; /* the first: draw returns when it is done */
-    void *dev = NULL;
-    if (!e->draw || !device_open || !create || device_open(&zero, &dev) != 0) return -1;
-    return create(dev, config, &e->inst) == 0 ? 0 : -1;
+    if (!e->draw || !device_open || !create) return -1;
+    if (device_open(&zero, &e->device) != 0) {
+        e->device = NULL; /* whatever it wrote there is not an open device */
+        return -1;
+    }
+    if (create(e->device, config, &e->inst) != 0) {
+        e->inst = NULL;
+        fpvos_enlarge_close(e);
+        return -1;
+    }
+    return 0;
 }
 
 int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y) {
