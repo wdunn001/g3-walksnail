@@ -280,7 +280,11 @@ static void run_once(unsigned ms) {
     atomic_store_explicit(&g_sink_units, 0u, memory_order_release);
 
     pthread_t recv, stats;
-    assert(pthread_create(&recv, NULL, receiver_loop, NULL) == 0);
+    /* glibc takes thread-local storage out of the stack, and the sanitizer's own is 8 MB of it: as much as a usual stack */
+    pthread_attr_t roomy;
+    assert(!pthread_attr_init(&roomy) && !pthread_attr_setstacksize(&roomy, 64u << 20));
+    assert(pthread_create(&recv, &roomy, receiver_loop, NULL) == 0);
+    pthread_attr_destroy(&roomy);
     assert(pthread_create(&stats, NULL, stats_loop, NULL) == 0);
 
     const uint64_t end = (uint64_t)ms * 1000u;

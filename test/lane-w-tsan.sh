@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane/q-w-tsan: walk_feed reader thread vs receiver consumer (repo root; cc only).
+# lane/q-w-tsan: threads under ThreadSanitizer: first use of the receiver's tables, and walk_feed's reader against the receiver. Run from repo root (cc only).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -12,59 +12,55 @@ fi
 
 AVATAR=(service/avatar_rx.c service/avatar_phy.c service/avatar_fft.c service/avatar_code.c)
 SIM=(test/avatar_sim.c service/ar8030_ldpc.c)
-CORE=(
+FEED=(
   service/walk_feed.c service/walk_link.c service/walk_track.c
   service/avatar_stream.c service/avatar_receiver.c service/avatar_dsp.c service/avatar_front.c
 )
 
-SRC=(
-  -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -I"${TG_SDK}"
-  -no-pie -O1 -g
-  "${CORE[@]}" "${AVATAR[@]}" "${SIM[@]}"
-  test/walk_thread_tsan_test.c
-  -lm -lpthread
-)
+FLAGS=(-std=c11 -Wall -Wextra -Werror -Iinclude -Igen -I"${TG_SDK}" -no-pie -O1 -g)
+INIT=(service/avatar_phy.c service/avatar_fft.c service/avatar_code.c test/avatar_init_race_test.c -lm -lpthread)
+THREAD=("${FEED[@]}" "${AVATAR[@]}" "${SIM[@]}" test/walk_thread_tsan_test.c -lm -lpthread)
 
-TSAN_BIN=/tmp/walk_thread_tsan_test
+OUT=$(mktemp -d)
+trap 'rm -rf "${OUT}"' EXIT
+
+# Can this machine build and run a program with threads under the sanitizer? If not, why. The sanitizer cannot live with some kernels' address
+# randomization ("unexpected memory mapping"): then without it, where setarch may. Sets RUN, what to put before such a program.
+RUN=()
 have_tsan() {
-  local probe_src=/tmp/walk_tsan_probe_$$.c
-  local probe_bin=/tmp/walk_tsan_probe_$$
-  cat >"${probe_src}" <<'EOF'
-#include "walk_radio_sim.h"
-
-static void probe_air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
-  (void)sample;
-  memset(out, 0, 8u * n);
-}
-static void probe_host(const uint8_t *data, size_t n) {
-  (void)data;
-  (void)n;
-}
-
+  cat >"${OUT}/probe.c" <<'EOF'
+#include <pthread.h>
+static void *thread(void *arg) { return arg; }
 int main(void) {
-  sim_init(0, 0, probe_air, probe_host);
-  return 0;
+    pthread_t t;
+    return pthread_create(&t, 0, thread, 0) || pthread_join(t, 0);
 }
 EOF
-  if cc -std=c11 -Wall -Wextra -Werror -Itest -Iinclude -Igen -I"${TG_SDK}" -no-pie -O1 -g -fsanitize=thread "${probe_src}" -o "${probe_bin}" -lm -lpthread >/dev/null 2>&1 &&
-      "${probe_bin}" >/dev/null 2>&1; then
-    rm -f "${probe_src}" "${probe_bin}"
+  if ! cc -fsanitize=thread -no-pie "${OUT}/probe.c" -o "${OUT}/probe" -lpthread >"${OUT}/log" 2>&1; then return 1; fi
+  local how _
+  for how in "" "setarch -R"; do
+    read -r -a RUN <<<"${how}"
+    # some layouts fit and some do not: one good run says little
+    for _ in 1 2 3 4 5 6 7 8 9 10; do timeout 20 "${RUN[@]}" "${OUT}/probe" >"${OUT}/log" 2>&1 || continue 2; done
     return 0
-  fi
-  rm -f "${probe_src}" "${probe_bin}"
+  done
   return 1
 }
 
 if have_tsan; then
-  cc "${SRC[@]}" -fsanitize=thread -o "${TSAN_BIN}"
-  echo "lane-w-tsan: running thread sanitizer build"
-  "${TSAN_BIN}"
+  echo "lane-w-tsan: with thread sanitizer"
+  cc "${FLAGS[@]}" -fsanitize=thread "${INIT[@]}" -o "${OUT}/init"
+  timeout 300 "${RUN[@]}" "${OUT}/init"
+  cc "${FLAGS[@]}" -fsanitize=thread "${THREAD[@]}" -o "${OUT}/threads"
+  # at most: a run ends as soon as all it asks for was seen
+  WALK_TSAN_MS=240000 timeout 300 "${RUN[@]}" "${OUT}/threads"
   echo "lane-w-tsan: thread sanitizer run OK"
 else
-  echo "lane-w-tsan: thread sanitizer unavailable, stress loop"
-  cc "${SRC[@]}" -o "${TSAN_BIN}"
-  export WALK_TSAN_MS=15000 # at most: a run ends as soon as all it asks for was seen
-  export WALK_TSAN_STRESS=8
-  echo "lane-w-tsan: running stress binary"
-  "${TSAN_BIN}"
+  echo "lane-w-tsan: NO thread sanitizer here, only stress:"
+  head -5 "${OUT}/log"
+  cc "${FLAGS[@]}" "${INIT[@]}" -o "${OUT}/init"
+  timeout 300 "${OUT}/init"
+  cc "${FLAGS[@]}" "${THREAD[@]}" -o "${OUT}/threads"
+  WALK_TSAN_MS=15000 WALK_TSAN_STRESS=8 timeout 300 "${OUT}/threads"
+  echo "lane-w-tsan: stress run OK"
 fi
