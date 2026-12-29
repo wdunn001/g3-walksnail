@@ -4,10 +4,10 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include "../service/video_out.c" /* first: it asks the system headers for what it needs */
+
 #undef NDEBUG
 #include <assert.h>
-
-#include "../service/video_out.c"
 
 static int g_destroys, g_closes, g_marker;
 static int fake_destroy(void *inst) { assert(inst == &g_marker); g_destroys++; return 0; }
