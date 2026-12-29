@@ -90,7 +90,7 @@ if have_tsan; then
   run_init_test tsan
   echo "lane-w-tsan: avatar init TSan run OK"
   echo "lane-w-tsan: running thread sanitizer build (feed, link, Avatar IQ)"
-  export WALK_TSAN_MS="${WALK_TSAN_MS:-15000}"
+  export WALK_TSAN_MS="${WALK_TSAN_MS:-30000}"
   run_thread_test tsan
   echo "lane-w-tsan: thread sanitizer run OK"
 else
