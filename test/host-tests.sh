@@ -72,4 +72,5 @@ $CC -O2 -no-pie $LINK test/walk_record_test.c -o /tmp/walk_record_test -lm -lpth
 timeout 900 python3 test/walkiq_test.py /tmp/walk_record_test /tmp/avatar_iq_file
 bash test/lane-w-fuzz-wiq.sh
 bash test/lane-w-fuzz-rx.sh
+bash test/lane-w-fuzz-link.sh
 echo ALL HOST TESTS OK

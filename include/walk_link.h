@@ -41,6 +41,47 @@ typedef struct {
 /* One USB transfer into w. Returns 1 when that completes the window: it is then to be taken before the next call. */
 int walk_parse(walk_parser *p, walk_window *w, const uint8_t *data, size_t n);
 
+#ifdef WALK_TRANSFER_FUZZ_COUNTERS
+typedef struct {
+    unsigned parse_stream_end;
+    unsigned parse_body_no_open;
+    unsigned parse_overflow;
+    unsigned parse_bad_over;
+    unsigned parse_body;
+    unsigned parse_partial;
+    unsigned parse_tail;
+    unsigned parse_block;
+    unsigned parse_bad_rec;
+    unsigned parse_head;
+    unsigned complete_broken;
+    unsigned complete_lost;
+    unsigned complete_turns;
+    unsigned complete_cut;
+    unsigned complete_ok;
+    unsigned block_next_ok;
+    unsigned block_next_fail;
+    unsigned link_window;
+    unsigned link_dsp_only;
+    unsigned link_unpack;
+    unsigned link_push_iq;
+    unsigned link_dsp_try;
+    unsigned link_dsp_switch;
+    unsigned feed_begin_ok;
+    unsigned feed_begin_fail;
+    unsigned feed_whole;
+    unsigned feed_dropped;
+    unsigned feed_reader_end;
+} walk_transfer_fuzz_hit;
+
+void walk_transfer_fuzz_hit_reset(void);
+const walk_transfer_fuzz_hit *walk_transfer_fuzz_hits(void);
+#else
+typedef struct { unsigned _unused; } walk_transfer_fuzz_hit;
+
+static inline void walk_transfer_fuzz_hit_reset(void) {}
+static inline const walk_transfer_fuzz_hit *walk_transfer_fuzz_hits(void) { return NULL; }
+#endif
+
 /* ---- windows to a receiver ---- */
 
 typedef struct {
