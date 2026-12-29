@@ -20,3 +20,8 @@ cc -std=c11 -Wall -Wextra -Werror -rdynamic -Iinclude -Igen -I"${TG_SDK}" \
   service/fpvos_osd_link.c service/fpvos_enlarge.c service/fpvos_session.c service/s2_loader.c \
   test/service_leak_test.c -ldl -lm -lpthread -o /tmp/service_leak_test
 /tmp/service_leak_test
+
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -I"${TG_SDK}" \
+  test/video_close_test.c service/fpvos_enlarge.c service/panel_out.c service/fpvos_osd_link.c \
+  -ldl -lm -lpthread -o /tmp/video_close_test
+timeout 60 /tmp/video_close_test

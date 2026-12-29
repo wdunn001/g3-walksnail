@@ -47,8 +47,10 @@ static uint64_t mono_us(void) {
 
 void fpvos_enlarge_close(fpvos_enlarge *e) {
     if (!e) return;
+    if (e->inst && e->destroy) (void)e->destroy(e->inst);
     if (e->device && e->device_close) (void)e->device_close(e->device);
     e->draw = NULL;
+    e->destroy = NULL;
     e->device_close = NULL;
     e->device = NULL;
     e->inst = NULL;
@@ -63,15 +65,22 @@ int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memcpy(&e->draw, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_open");
     memcpy(&device_open, &p, sizeof p);
-    /* Host tests export this. In-tree, libduml_hal.so export and signature are both unverified. */
+    /* Both as dji-goggles-3-dangy-ofdm view/c2d.c calls them. Not tried on goggles by us; where one is missing, it is left out */
+    p = dlsym(hal, "duss_hal_2d_destroy_instance");
+    memcpy(&e->destroy, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_close");
     memcpy(&e->device_close, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_create_instance");
     memcpy(&create, &p, sizeof p);
     static uint64_t zero;
     static const uint8_t config[4] = { 0u, 1u, 1u }; /* the first: draw returns when it is done */
-    if (!e->draw || !device_open || !create || device_open(&zero, &e->device) != 0) return -1;
+    if (!e->draw || !device_open || !create) return -1;
+    if (device_open(&zero, &e->device) != 0) {
+        e->device = NULL; /* whatever it wrote there is not an open device */
+        return -1;
+    }
     if (create(e->device, config, &e->inst) != 0) {
+        e->inst = NULL;
         fpvos_enlarge_close(e);
         return -1;
     }
