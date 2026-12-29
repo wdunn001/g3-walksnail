@@ -61,6 +61,8 @@ $CC -O2 $AVATAR service/avatar_dsp.c service/avatar_front.c service/avatar_strea
 timeout 120 /tmp/avatar_receiver_test test/data/testsrc-1080p.h265
 # DSP toolchain: assembler and simulator
 bash test/lane-dsptests.sh
+# Feed reader/receiver thread safety: TSan when available, stress otherwise
+bash test/lane-w-tsan.sh
 # The AP firmware on a model of the radio, and all that comes behind it
 LINK="service/walk_record.c service/walk_feed.c service/walk_link.c service/walk_track.c service/avatar_stream.c service/avatar_receiver.c service/avatar_dsp.c service/avatar_front.c $AVATAR"
 run walk_stream_test -O2 -no-pie $LINK

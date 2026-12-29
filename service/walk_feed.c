@@ -10,7 +10,6 @@
 
 #include <errno.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -28,8 +27,7 @@ struct walk_feed {
     pthread_t       thread;
     pthread_mutex_t lock;
     pthread_cond_t  some;
-    int             running, over;
-    atomic_int      ending;
+    int             running, ending, over;
     unsigned        n;                    /* windows in all: those that may wait, one being filled and one being used */
     walk_window    *w, **idle, **full;
     unsigned        idles, first, fulls;
@@ -71,7 +69,7 @@ static void *reader(void *arg) {
             }
         }
         f->said = f->parser;
-        if (atomic_load_explicit(&f->ending, memory_order_acquire) && !end) end = mono_ms() + END_MS;
+        if (f->ending && !end) end = mono_ms() + END_MS;
         const int over = n < 0 || f->parser.ended || (end && mono_ms() > end);
         if (over) {
             f->over = 1;
@@ -175,7 +173,6 @@ walk_window *walk_feed_next(walk_feed *f, int ms) {
 void walk_feed_done(walk_feed *f, walk_window *w) {
     pthread_mutex_lock(&f->lock);
     f->idle[f->idles++] = w;
-    pthread_cond_signal(&f->some);
     pthread_mutex_unlock(&f->lock);
 }
 
@@ -190,8 +187,8 @@ void walk_feed_stats_get(walk_feed *f, walk_feed_stats *s) {
 
 void walk_feed_stop(walk_feed *f) {
     if (!f->running) return;
-    atomic_store_explicit(&f->ending, 1, memory_order_release);
     pthread_mutex_lock(&f->lock);
+    f->ending = 1;
     const int over = f->over;
     pthread_mutex_unlock(&f->lock);
     if (!over) (void)say(f, WALK_OP_STOP, NULL);

@@ -12,21 +12,82 @@
 #include <unistd.h>
 
 #include "avatar_phy.h"
+#include "avatar_sim.h"
 #include "walk_feed.h"
 #include "walk_link.h"
 #include "walk_receiver.h"
 
-enum { PERIOD = 160452, BURST = 119296, DEEP = 256, WANT = 24u };
+enum { PERIOD = 160452, BURST = 119296, FIRST = 30000, DEEP = 256, WANT = 24u };
 
 static int8_t *g_vec;
+static uint8_t g_video[1u << 16];
+static size_t g_video_n;
 static int g_format;
 static volatile uint64_t g_begin;
 static volatile int g_go;
+static _Atomic unsigned g_plan_writes;
 
 static uint8_t byte_of(uint64_t sample, unsigned k) {
     uint64_t z = (sample % WALK_STREAM_WRAP * 8u + k) * 0x9e3779b97f4a7c15ull;
     z = (z ^ z >> 29) * 0xbf58476d1ce4e5b9ull;
     return (uint8_t)(z >> 40);
+}
+
+static void video_load(void) {
+    FILE *f = fopen("test/data/testsrc-720p.h265", "rb");
+    assert(f);
+    g_video_n = fread(g_video, 1, sizeof g_video, f);
+    fclose(f);
+    assert(g_video_n > 0);
+}
+
+static void video_take(uint8_t *to, size_t n, size_t *at) {
+    size_t done = 0;
+    while (done < n) {
+        const size_t left = g_video_n - *at;
+        const size_t take = n - done < left ? n - done : left;
+        memcpy(to + done, g_video + *at, take);
+        done += take;
+        *at += take;
+        if (*at == g_video_n) *at = 0;
+    }
+}
+
+static void burst_make(int8_t *vec, uint64_t seed) {
+    static cpx *out[2];
+    static avatar_ci16 *x[4];
+    for (int q = 0; q < 2; q++) if (!out[q]) out[q] = calloc(AVATAR_BURST, sizeof **out);
+    for (int a = 0; a < 4; a++) if (!x[a]) x[a] = calloc(PERIOD, sizeof **x);
+    for (int q = 0; q < 2; q++) assert(out[q]);
+    for (int a = 0; a < 4; a++) assert(x[a]);
+
+    sim_rng rng = { seed, 0, 0 };
+    sim_burst b = { 0 };
+    b.mod = AVATAR_QPSK;
+    b.ports = 1;
+    const size_t room = (size_t)avatar_mod_words(b.mod) * 140u;
+    size_t at = 0;
+    uint8_t seq = 40;
+    for (int k = 0; k < AVATAR_BLOCKS; k++, seq++) {
+        uint8_t pay[AVATAR_BLOCK_BYTES_MAX] = { 0 };
+        video_take(pay, room, &at);
+        for (size_t p = 0; p < room / 280u; p++) {
+            const uint8_t head[8] = { seq, (uint8_t)(room >> 8), (uint8_t)room, 0, 0, 0, 0, 0x5a };
+            memcpy(b.data[k] + 288u * p, head, 8);
+            memcpy(b.data[k] + 288u * p + 8u, pay + 280u * p, 280u);
+        }
+    }
+    sim_send(&b, &rng, out);
+    sim_path way;
+    sim_path_plain(&way, 8.0);
+    way.at = FIRST;
+    way.carrier_hz = 1200;
+    way.ppm = 3;
+    sim_receive(&way, 1, out, &rng, 4, x, PERIOD);
+    for (int i = 0; i < BURST; i++) {
+        vec[2 * i] = (int8_t)(x[0][FIRST + i].i >> 4);
+        vec[2 * i + 1] = (int8_t)(x[0][FIRST + i].q >> 4);
+    }
 }
 
 static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
@@ -121,6 +182,10 @@ static int port_read(void *ctx, const uint8_t **data, int ms) {
 
 static int port_write(void *ctx, const void *data, size_t n) {
     (void)ctx;
+    if (n >= 12u) {
+        const uint32_t *w = (const uint32_t *)data;
+        if (w[0] == FPVS_MAGIC && w[1] == FPVS_CMD_STREAM && w[2] == WALK_OP_PLAN) atomic_fetch_add_explicit(&g_plan_writes, 1u, memory_order_relaxed);
+    }
     pthread_mutex_lock(&g_bus.lock);
     while (g_word_len) pthread_cond_wait(&g_bus.moved, &g_bus.lock);
     memcpy(g_word, data, n);
@@ -159,7 +224,7 @@ static void *receiver_loop(void *arg) {
     const walk_sink sink = { NULL, on_au, NULL, NULL };
     walk_link link;
     assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
-    link.follow = 0;
+    link.follow = 1;
     link.use_dsp = 0;
     walk_plan plan = link.track.plan;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
@@ -214,6 +279,7 @@ static void run_once(unsigned ms) {
 
     atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
     atomic_store_explicit(&g_link_windows, 0u, memory_order_release);
+    atomic_store_explicit(&g_plan_writes, 0u, memory_order_release);
     atomic_store_explicit(&g_sink_units, 0u, memory_order_release);
 
     pthread_t recv, stats;
@@ -242,12 +308,14 @@ static void run_once(unsigned ms) {
 
     assert(atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u);
     assert(fin.windows >= WANT / 2u);
-    (void)g_sink_units;
+    assert(atomic_load_explicit(&g_sink_units, memory_order_acquire) > 0u);
+    assert(atomic_load_explicit(&g_plan_writes, memory_order_acquire) > 0u);
 }
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     (void)avatar_phy_get();
+    video_load();
 
 #if defined(__SANITIZE_THREAD__)
     const unsigned ms_default = 30000u;
@@ -259,7 +327,7 @@ int main(void) {
     for (unsigned r = 0; r < stress; r++) {
         g_vec = malloc((size_t)(2 * BURST));
         assert(g_vec);
-        memset(g_vec, 0, (size_t)(2 * BURST));
+        burst_make(g_vec, 100u + r);
         run_once(ms);
         free(g_vec);
         g_vec = NULL;
