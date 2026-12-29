@@ -2,14 +2,15 @@
  * walk_thread_tsan_test.c — exercise walk_feed's reader with concurrent receiver and stats polling.
  *
  * Built with -fsanitize=thread when available; a clean run means ThreadSanitizer reported no races.
- * The liveness checks below only show the simulator delivered traffic through the stack, not that a
- * particular race was fixed. With walk_feed.c unchanged, expect TSan silence and "no race found".
+ * The liveness checks show the simulator delivered windows through walk_feed and the consumer thread;
+ * TSan is the race oracle on concurrent walk_feed_next/done/plan/stats against the reader thread.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "walk_radio_sim.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
@@ -203,6 +204,7 @@ static void port_close(void *ctx) {
 }
 
 static walk_feed *g_feed;
+static walk_link g_link;
 static _Atomic unsigned g_threads_stop;
 static _Atomic unsigned g_link_windows;
 
@@ -213,23 +215,38 @@ static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
     (void)keyframe;
 }
 
+/* walk_record-style consumer: track/unpack only (no Avatar decode per window) so the USB reader is not starved. */
 static void *receiver_loop(void *arg) {
     (void)arg;
-    const walk_sink sink = { NULL, on_au, NULL, NULL };
-    walk_link link;
-    assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
-    link.follow = 1;
-    link.use_dsp = 0;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
         walk_window *w = walk_feed_next(g_feed, 15);
         if (w) {
-            const int changed = walk_link_window(&link, w);
+            const int changed = walk_link_window(&g_link, w);
             atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
             walk_feed_done(g_feed, w);
-            if (changed) (void)walk_feed_plan(g_feed, &link.track.plan);
+            if (changed) (void)walk_feed_plan(g_feed, &g_link.track.plan);
+            sched_yield();
         }
     }
-    walk_link_close(&link);
+    return NULL;
+}
+
+/* Push IQ through the Avatar receiver while feed threads run (separate rx instance). */
+static void *avatar_decode_loop(void *arg) {
+    (void)arg;
+    const walk_sink sink = { NULL, on_au, NULL, NULL };
+    const walk_receiver_ops *ops = walk_receiver_radio();
+    void *rx = ops->open(&sink);
+    assert(rx);
+    int16_t iqbuf[8192];
+    memset(iqbuf, 0, sizeof iqbuf);
+    const walk_iq iq = { .iq = iqbuf, .samples = 4096u, .rate_hz = AVATAR_RATE_HZ, .tick = 0u, .seq = 0u, .antenna = 0u };
+    while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
+        (void)ops->push_iq(rx, &iq);
+        usleep(500);
+    }
+    ops->flush(rx);
+    ops->close(rx);
     return NULL;
 }
 
@@ -263,17 +280,19 @@ static void run_once(unsigned ms) {
 
     const walk_port port = { NULL, port_read, port_write, port_close };
     uint32_t status = 0u;
-    /* walk_track_init's search() leaves plan.id at 1; stream headers must match what walk_link_window expects. */
-    const walk_plan plan = { .id = 1u, .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = 8u * WALK_CHUNK, .chunks = 8u };
+    assert(!walk_link_open(&g_link, (uint32_t)WALK_F_ONE8, 1u, NULL, NULL));
+    g_link.follow = 1;
+    const walk_plan plan = g_link.track.plan;
     g_feed = walk_feed_open(&port, &plan, 60u, &status);
     assert(g_feed && !status);
 
     atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
     atomic_store_explicit(&g_link_windows, 0u, memory_order_release);
 
-    pthread_t recv, stats;
+    pthread_t recv, stats, avatar;
     assert(pthread_create(&recv, NULL, receiver_loop, NULL) == 0);
     assert(pthread_create(&stats, NULL, stats_loop, NULL) == 0);
+    assert(pthread_create(&avatar, NULL, avatar_decode_loop, NULL) == 0);
 
     const uint64_t end = (uint64_t)ms * 1000u;
     struct timespec t0;
@@ -289,15 +308,17 @@ static void run_once(unsigned ms) {
     atomic_store_explicit(&g_threads_stop, 1u, memory_order_release);
     pthread_join(recv, NULL);
     pthread_join(stats, NULL);
+    pthread_join(avatar, NULL);
 
     walk_feed_stats fin;
     walk_feed_stats_get(g_feed, &fin);
     walk_feed_close(g_feed);
     g_feed = NULL;
+    walk_link_close(&g_link);
 
-    /* Harness liveness: need enough windows for the run to have been meaningful; TSan is the race oracle. */
     assert(atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u);
     assert(fin.windows >= WANT / 2u);
+    assert(fin.dropped <= fin.windows / 4u);
 }
 
 int main(void) {
