@@ -59,7 +59,7 @@ typedef struct {
     uint8_t  scramble[32767];                                /* S (9) */
 } avatar_phy;
 
-const avatar_phy *avatar_phy_get(void); /* makes it the first time: call it once before there are threads */
+const avatar_phy *avatar_phy_get(void); /* lazy init via pthread_once; safe concurrent first calls; eager call before threads is still fine */
 
 /* Where on air bit i (0..2303) of a block's code word is sent (7): which tone, counted 1536 a symbol, and which of its bits: 0 is I's most significant one,
  * bits / 2 is Q's. AVATAR_BPSK2: the first copy, the second is 768 tones on. The code bit is order[i % 768] + 768 * (i / 768). */

@@ -1,10 +1,10 @@
 /*
- * walk_thread_tsan_test.c — exercise walk_feed's reader with concurrent receiver and stats polling.
+ * walk_thread_tsan_test.c — walk_feed's reader thread vs link consumer, stats polling, and Avatar IQ decode.
  *
  * Built with -fsanitize=thread when available; a clean TSan build means ThreadSanitizer reported no races.
- * Without TSan, the same concurrent pattern runs for a configured duration as a stress test.
- * Liveness checks show windows through walk_feed, walk_link_window on the consumer thread, and
- * walk_receiver_radio() on a second thread, plus concurrent walk_feed_next/done/plan/stats against the reader.
+ * Without TSan, the same concurrent pattern runs for WALK_TSAN_MS as a stress test, then asserts minimum progress.
+ * The feed reader path does not call Avatar code; pthread_once init races in avatar_phy_get() and avatar_fft() are
+ * exercised in walk_avatar_init_tsan_test.c (concurrent first calls in a fresh process).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -17,7 +17,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "avatar_phy.h"
 #include "avatar_sim.h"
 #include "walk_feed.h"
 #include "walk_link.h"
@@ -208,12 +207,14 @@ static walk_feed *g_feed;
 static walk_link g_link;
 static _Atomic unsigned g_threads_stop;
 static _Atomic unsigned g_link_windows;
+static _Atomic unsigned g_avatar_units;
 
 static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
     (void)ctx;
     (void)au;
     (void)len;
     (void)keyframe;
+    atomic_fetch_add_explicit(&g_avatar_units, 1u, memory_order_relaxed);
 }
 
 /* Consumer like join/record: track windows while the feed reader runs (no per-window Avatar decode: that would starve USB). */
@@ -239,11 +240,29 @@ static void *avatar_decode_loop(void *arg) {
     const walk_receiver_ops *ops = walk_receiver_radio();
     void *rx = ops->open(&sink);
     assert(rx);
-    int16_t iqbuf[8192];
-    memset(iqbuf, 0, sizeof iqbuf);
-    const walk_iq iq = { .iq = iqbuf, .samples = 4096u, .rate_hz = AVATAR_RATE_HZ, .tick = 0u, .seq = 0u, .antenna = 0u };
+    uint64_t sample = 4294967296ull * 35 / 192 - 3ull * (uint64_t)PERIOD;
+    enum { CHUNK = 4096u };
+    int16_t iqbuf[CHUNK * 2u];
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
-        (void)ops->push_iq(rx, &iq);
+        for (unsigned i = 0; i < CHUNK; i++) {
+            const uint64_t at = (sample + i) % (uint64_t)PERIOD;
+            if (at < (uint64_t)BURST) {
+                iqbuf[2 * i] = (int16_t)((int8_t)g_vec[2 * (size_t)at] * 16);
+                iqbuf[2 * i + 1] = (int16_t)((int8_t)g_vec[2 * (size_t)at + 1] * 16);
+            } else {
+                iqbuf[2 * i] = iqbuf[2 * i + 1] = 0;
+            }
+        }
+        const walk_iq iq = {
+            .iq = iqbuf,
+            .samples = CHUNK,
+            .rate_hz = AVATAR_RATE_HZ,
+            .tick = (uint32_t)(sample * 192ull / 35ull),
+            .seq = 0u,
+            .antenna = 0u,
+        };
+        assert(!ops->push_iq(rx, &iq));
+        sample += CHUNK;
         usleep(500);
     }
     ops->flush(rx);
@@ -289,6 +308,7 @@ static void run_once(unsigned ms) {
 
     atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
     atomic_store_explicit(&g_link_windows, 0u, memory_order_release);
+    atomic_store_explicit(&g_avatar_units, 0u, memory_order_release);
 
     pthread_t recv, stats, avatar;
     assert(pthread_create(&recv, NULL, receiver_loop, NULL) == 0);
@@ -303,7 +323,7 @@ static void run_once(unsigned ms) {
         struct timespec t1;
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec) / 1000u;
-        if (us >= end || atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u) break;
+        if (us >= end) break;
     }
 
     atomic_store_explicit(&g_threads_stop, 1u, memory_order_release);
@@ -320,15 +340,21 @@ static void run_once(unsigned ms) {
     assert(atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u);
     assert(fin.windows >= WANT / 2u);
     assert(fin.dropped <= fin.windows / 4u);
+    assert(atomic_load_explicit(&g_avatar_units, memory_order_acquire) >= 1u);
 }
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    (void)avatar_phy_get();
     video_load();
 
 #if defined(__SANITIZE_THREAD__)
     const unsigned ms_default = 30000u;
+#elif defined(__clang__) && defined(__has_feature)
+# if __has_feature(thread_sanitizer)
+    const unsigned ms_default = 30000u;
+# else
+    const unsigned ms_default = 4000u;
+# endif
 #else
     const unsigned ms_default = 4000u;
 #endif
@@ -345,6 +371,12 @@ int main(void) {
 
 #if defined(__SANITIZE_THREAD__)
     printf("walk_thread_tsan_test: OK (threads exercised; no TSan race reported)\n");
+#elif defined(__clang__) && defined(__has_feature)
+# if __has_feature(thread_sanitizer)
+    printf("walk_thread_tsan_test: OK (threads exercised; no TSan race reported)\n");
+# else
+    printf("walk_thread_tsan_test: OK (threads exercised under stress; TSan not used)\n");
+# endif
 #else
     printf("walk_thread_tsan_test: OK (threads exercised under stress; TSan not used)\n");
 #endif

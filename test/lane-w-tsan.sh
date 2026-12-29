@@ -17,15 +17,23 @@ CORE=(
   service/avatar_stream.c service/avatar_receiver.c service/avatar_dsp.c service/avatar_front.c
 )
 
-SRC=(
-  -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -I"${TG_SDK}"
-  -no-pie -O1 -g
+CC_BASE=( -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -I"${TG_SDK}" -no-pie -O1 -g )
+
+THREAD_SRC=(
   "${CORE[@]}" "${AVATAR[@]}" "${SIM[@]}"
   test/walk_thread_tsan_test.c
   -lm -lpthread
 )
 
+INIT_SRC=(
+  service/avatar_phy.c service/avatar_fft.c service/avatar_code.c
+  test/walk_avatar_init_tsan_test.c
+  -lm -lpthread
+)
+
 TSAN_BIN=/tmp/walk_thread_tsan_test
+INIT_BIN=/tmp/walk_avatar_init_tsan_test
+
 have_tsan() {
   local probe_src=/tmp/walk_tsan_probe_$$.c
   local probe_bin=/tmp/walk_tsan_probe_$$
@@ -55,16 +63,34 @@ EOF
   return 1
 }
 
-if have_tsan; then
-  cc "${SRC[@]}" -fsanitize=thread -o "${TSAN_BIN}"
-  echo "lane-w-tsan: running thread sanitizer build"
+run_init_test() {
+  local tsan_flag=()
+  if [[ "$1" == tsan ]]; then tsan_flag=( -fsanitize=thread ); fi
+  cc "${CC_BASE[@]}" "${tsan_flag[@]}" "${INIT_SRC[@]}" -o "${INIT_BIN}"
+  "${INIT_BIN}"
+}
+
+run_thread_test() {
+  local tsan_flag=()
+  if [[ "$1" == tsan ]]; then tsan_flag=( -fsanitize=thread ); fi
+  cc "${CC_BASE[@]}" "${tsan_flag[@]}" "${THREAD_SRC[@]}" -o "${TSAN_BIN}"
   "${TSAN_BIN}"
+}
+
+if have_tsan; then
+  echo "lane-w-tsan: running thread sanitizer build (avatar init concurrent first calls)"
+  run_init_test tsan
+  echo "lane-w-tsan: avatar init TSan run OK"
+  echo "lane-w-tsan: running thread sanitizer build (feed, link, Avatar IQ)"
+  run_thread_test tsan
   echo "lane-w-tsan: thread sanitizer run OK"
 else
   echo "lane-w-tsan: thread sanitizer unavailable, stress loop"
-  cc "${SRC[@]}" -o "${TSAN_BIN}"
+  run_init_test plain
+  echo "lane-w-tsan: avatar init smoke OK"
+  cc "${CC_BASE[@]}" "${THREAD_SRC[@]}" -o "${TSAN_BIN}"
   export WALK_TSAN_MS=8000
   export WALK_TSAN_STRESS=8
-  echo "lane-w-tsan: running stress binary"
+  echo "lane-w-tsan: running stress binary (${WALK_TSAN_STRESS} rounds x ${WALK_TSAN_MS} ms)"
   "${TSAN_BIN}"
 fi
