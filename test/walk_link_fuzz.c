@@ -65,11 +65,12 @@ static uint8_t *exact_copy(const uint8_t *p, size_t n) {
 
 static walk_parser g_xfer_p;
 static walk_window g_xfer_w;
+static int g_whole; /* 1: transfers arrive as they were sent, never in pieces */
 
 static int push_xfer(walk_parser *p, walk_window *w, const uint8_t *data, size_t n) {
     int whole = 0;
     if (!n) return 0;
-    if (rnd(5) == 0) {
+    if (!g_whole && rnd(5) == 0) {
         size_t at = 0;
         while (at < n) {
             size_t piece = 1u + rnd(n - at > 2048u ? 2048u : (uint32_t)(n - at));
@@ -136,16 +137,13 @@ static int8_t *g_vec;
 static size_t g_vec_n;
 
 static void load_vector_once(void) {
-    if (g_vec || g_vec_n) return;
-    FILE *f = fopen("docs/avatar/vectors/ref_qpsk.cs8", "rb");
-    if (!f) {
-        g_vec_n = 1;
-        return;
-    }
+    if (g_vec) return;
+    FILE *f = fopen("docs/avatar/vectors/qpsk_1port.cs8" /* a burst with its start signal */, "rb");
+    assert(f);
     fseek(f, 0, SEEK_END);
     g_vec_n = (size_t)ftell(f);
     rewind(f);
-    if (g_vec_n > 1u << 20) g_vec_n = 1u << 20;
+    assert(g_vec_n > 16384u && g_vec_n <= 1u << 20);
     g_vec = malloc(g_vec_n);
     assert(g_vec);
     assert(fread(g_vec, 1, g_vec_n, f) == g_vec_n);
@@ -154,26 +152,22 @@ static void load_vector_once(void) {
 
 static walk_link g_link;
 
-static void fill_iq(uint8_t *body, size_t n, size_t vec_off) {
+/* n bytes of 8-bit samples of one antenna: the vector's burst where a window has it, silence around it */
+static void fill_iq(uint8_t *body, size_t n) {
     load_vector_once();
-    for (size_t i = 0; i < n; i += 2u) {
-        const size_t vi_off = g_vec && g_vec_n > 2 ? (vec_off + i / 2u) % g_vec_n : 0;
-        int8_t vi = g_vec ? g_vec[vi_off] : 0;
-        int8_t vq = g_vec ? g_vec[(vi_off + 1u) % g_vec_n] : 0;
-        body[i] = (uint8_t)vi;
-        body[i + 1u] = (uint8_t)vq;
-    }
+    const size_t before = 2u * (size_t)WALK_BEFORE_START;
+    for (size_t i = 0; i < n; i++) body[i] = i >= before && i - before < g_vec_n ? (uint8_t)g_vec[i - before] : 0u;
 }
 
 static int deliver_window(walk_parser *p, walk_window *w, walk_link *link, uint32_t format, uint32_t pick, uint32_t dsp_hi, uint32_t seq, uint32_t at,
-                          uint32_t chunks, uint32_t good, uint32_t plan, size_t vec_off, unsigned split) {
+                          uint32_t chunks, uint32_t good, uint32_t plan, unsigned split) {
     walk_rec h, t;
     head_rec(&h, format, pick, dsp_hi, seq, at, chunks, plan);
     const uint32_t sb = walk_sample_bytes(format);
     const size_t sample_n = (size_t)chunks * WALK_CHUNK * sb;
     uint8_t *samples = calloc(1, sample_n + WALK_REC_BYTES);
     assert(samples);
-    if (!(dsp_hi & WALK_DSP_ONLY)) fill_iq(samples, sample_n, vec_off);
+    if (!(dsp_hi & WALK_DSP_ONLY)) fill_iq(samples, sample_n);
     tail_rec(&t, seq, chunks, good, 0u, WALK_DSP_IS_ON);
     uint8_t buf[WALK_WINDOW_BYTES + WALK_REC_BYTES];
     const size_t hn = pack_record_xfer(buf, sizeof buf, &h, NULL, 0);
@@ -204,8 +198,9 @@ static void fuzz_link_lock_round(void) {
         inited = 1u;
     }
     const uint32_t use_seq = seq++;
-    (void)deliver_window(&g_xfer_p, &g_xfer_w, &g_link, WALK_F_ONE8, 0u, 0u, use_seq, at, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, g_link.track.plan.id,
-                         30000u + (size_t)use_seq * 97u, rnd(2));
+    g_whole = 1; /* this one is to be found and followed */
+    (void)deliver_window(&g_xfer_p, &g_xfer_w, &g_link, WALK_F_ONE8, 0u, 0u, use_seq, at, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, g_link.track.plan.id, rnd(2));
+    g_whole = 0;
     at = walk_add(at, g_link.track.plan.period ? g_link.track.plan.period : 160452u);
 }
 
@@ -214,20 +209,25 @@ static void fuzz_dsp_only_round(void) {
     const uint32_t dsp = WALK_DSP_MOD | WALK_DSP_ONLY;
     const uint32_t each = walk_dsp_bytes(WALK_DSP_MOD);
     memset(&g_xfer_p, 0, sizeof g_xfer_p);
+    g_whole = 1;
     head_rec(&h, WALK_F_ONE8, 0u, dsp, rnd(1000u), rnd(WALK_STREAM_WRAP), 1u, 1u);
     const size_t block_n = each + sizeof b;
     uint8_t *blob = calloc(1, block_n + WALK_REC_BYTES);
     assert(blob);
     memset(blob, 0, each);
-    block_rec(&b, h.w[WALK_H_SEQ], WALK_DSP_MOD, 0u);
+    block_rec(&b, h.w[WALK_H_SEQ], dsp, 0u); /* the block names its DSP setting as the header does */
     memcpy(blob + each, &b, sizeof b);
     tail_rec(&t, h.w[WALK_H_SEQ], 0u, 0u, (uint32_t)block_n, WALK_DSP_IS_ON);
     const size_t xfer_n = block_n + WALK_REC_BYTES;
     uint8_t *buf = calloc(1, xfer_n);
     assert(buf);
     push_xfer(&g_xfer_p, &g_xfer_w, buf, pack_record_xfer(buf, xfer_n, &h, NULL, 0));
-    const size_t tn = pack_record_xfer(buf, xfer_n, &t, blob, block_n);
-    if (push_xfer(&g_xfer_p, &g_xfer_w, buf, tn)) (void)walk_link_window(&g_link, &g_xfer_w);
+    /* the block ends its transfer with its record, the trailer has one of its own */
+    push_xfer(&g_xfer_p, &g_xfer_w, blob, block_n);
+    const int whole = push_xfer(&g_xfer_p, &g_xfer_w, buf, pack_record_xfer(buf, xfer_n, &t, NULL, 0));
+    assert(whole);
+    (void)walk_link_window(&g_link, &g_xfer_w);
+    g_whole = 0;
     free(buf);
     free(blob);
 }
@@ -253,19 +253,19 @@ static void fuzz_parse_round_kind(unsigned kind) {
         return;
     }
     if (kind == 21) {
-        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 10u + rnd(8u), 100u, 3u, 1u + rnd(2u), 1u, 40000u, 0);
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 10u + rnd(8u), 100u, 3u, 1u + rnd(2u), 1u, 0);
         return;
     }
     if (kind == 20) {
         static uint32_t lost_seq;
-        if (!g_xfer_p.begun) (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 0u, 1000u, 1u, 1u, 1u, 40000u, 0);
+        if (!g_xfer_p.begun) (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 0u, 1000u, 1u, 1u, 1u, 0);
         lost_seq = g_xfer_p.last_seq + 3u;
-        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, lost_seq, 1200u, 1u, 1u, 1u, 41000u, 0);
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, lost_seq, 1200u, 1u, 1u, 1u, 0);
         return;
     }
     if (kind == 19) {
-        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_PAIR8, 0u, 0u, 0u, WALK_STREAM_WRAP - 100u, 2u, 2u, 1u, 60000u, 0);
-        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_PAIR8, 0u, 0u, 1u, 50u, 2u, 2u, 1u, 70000u, 0);
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_PAIR8, 0u, 0u, 0u, WALK_STREAM_WRAP - 100u, 2u, 2u, 1u, 0);
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_PAIR8, 0u, 0u, 1u, 50u, 2u, 2u, 1u, 0);
         return;
     }
     const uint32_t format = rnd(WALK_F_COUNT);
@@ -338,7 +338,7 @@ static void fuzz_parse_round(unsigned round) {
 
 static void deliver_cut_window(void) {
     memset(&g_xfer_p, 0, sizeof g_xfer_p);
-    (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 5u, 2000u, 4u, 2u, 1u, 50000u, rnd(2));
+    (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 5u, 2000u, 4u, 2u, 1u, rnd(2));
 }
 
 /* ---- mock walk_port for walk_feed ---- */
@@ -495,7 +495,37 @@ static void coverage_block_next_fail(void) {
     free(w.data);
 }
 
+/* A block of the DSP's in a transfer of its own, behind the samples: the window is whole and the block is read from it */
+static void coverage_block_record(void) {
+    walk_parser p;
+    walk_window w;
+    memset(&p, 0, sizeof p);
+    memset(&w, 0, sizeof w);
+    w.room = WALK_WINDOW_BYTES;
+    w.data = malloc(w.room);
+    const uint32_t each = walk_dsp_bytes(WALK_DSP_MOD);
+    const size_t samples = WALK_CHUNK * 2u, block_n = (size_t)each + sizeof(walk_rec);
+    uint8_t *body = calloc(1, samples > block_n ? samples : block_n);
+    assert(w.data && body);
+    walk_rec h, t, b, got;
+    head_rec(&h, WALK_F_ONE8, 0u, WALK_DSP_MOD, 7u, 100u, 1u, 1u);
+    block_rec(&b, 7u, WALK_DSP_MOD, 2u);
+    tail_rec(&t, 7u, 1u, 1u, (uint32_t)block_n, WALK_DSP_IS_ON);
+    assert(!walk_parse(&p, &w, (const uint8_t *)&h, sizeof h));
+    assert(!walk_parse(&p, &w, body, samples));
+    memcpy(body + each, &b, sizeof b);
+    assert(!walk_parse(&p, &w, body, block_n));
+    assert(walk_parse(&p, &w, (const uint8_t *)&t, sizeof t) == 1);
+    assert(!p.broken && w.blocks == block_n && w.bytes == samples + block_n);
+    size_t at = 0;
+    assert(walk_block_next(&w, &at, &got) == w.data + samples && at == block_n && !memcmp(&got, &b, sizeof b));
+    assert(!walk_block_next(&w, &at, &got));
+    free(body);
+    free(w.data);
+}
+
 static void coverage_deep_paths(void) {
+    coverage_block_record();
     coverage_block_next_fail();
     for (unsigned k = 0; k < 24u; k++) fuzz_parse_round_kind(k);
     for (unsigned i = 0; i < 12u; i++) fuzz_link_lock_round();
@@ -602,12 +632,13 @@ int main(int argc, char **argv) {
     assert(walk_link_open(&g_link, WALK_F_ONE8, 0u, &g_fuzz_ops, &(walk_sink){ 0 }) == 0);
     g_link.use_dsp = 1;
 
+    static const uint64_t seeds[SEEDS] = { 0xa0761d6478bd642full, 0xe7037ed1a0b428dbull, 0x8ebcd6a0180bf6bbull };
+    g_s = seeds[0]; /* the fixed cases draw numbers too, and a state of 0 stays 0 */
     walk_transfer_fuzz_hit_reset();
     regression_tail_seq_mismatch();
     regression_block_past_room(); /* the only case that overflows a window's room: counted below */
     coverage_deep_paths();
 
-    static const uint64_t seeds[SEEDS] = { 0xa0761d6478bd642full, 0xe7037ed1a0b428dbull, 0x8ebcd6a0180bf6bbull };
     for (unsigned s = 0; s < SEEDS; s++) {
         g_s = seeds[s];
         for (unsigned r = 0; r < rounds; r++) {
