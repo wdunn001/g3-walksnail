@@ -20,6 +20,7 @@ typedef struct {
 } seen;
 static void on_unit(void *ctx, const uint8_t *au, size_t len, int key) {
     seen *s = ctx;
+    assert(len);
     memcpy(s->all + s->len, au, len);
     s->at[s->units++] = s->len;
     s->len += len, s->keys += (size_t)key, s->last = len;
@@ -170,6 +171,31 @@ static void test_video_loss(void) {
     avatar_video_lost(&a);
     avatar_video_push(&a, v + at[0][6], n - at[0][6]);
     assert(g.units == 0 && a.units_dropped == 3);
+    avatar_video_flush(&a);
+    avatar_video_free(&a);
+    /* Pictures of one slice each, and the second one's is cut: nothing is left of it, and so nothing goes out for it */
+    size_t one[4] = { 0 };
+    for (int k = 0; k < 3; k++) one[k + 1] = one[k] + nal(v + one[k], 1, 1, 0, 200);
+    s = sink();
+    assert(!avatar_video_init(&a, &s));
+    a.open = 1;
+    avatar_video_push(&a, v, one[1] + 50);
+    avatar_video_lost(&a);
+    avatar_video_push(&a, v + one[2], one[3] - one[2]);
+    avatar_video_flush(&a);
+    memcpy(want, v, one[1]);
+    memcpy(want + one[1], v + one[2], one[3] - one[2]);
+    assert(g.units == 2 && a.units == 2 && a.units_hurt == 1);
+    assert(g.len == one[1] + one[3] - one[2] && !memcmp(g.all, want, g.len));
+    /* ... and the same with nothing behind it */
+    s = sink();
+    avatar_video_free(&a);
+    assert(!avatar_video_init(&a, &s));
+    a.open = 1;
+    avatar_video_push(&a, v, one[1] + 50);
+    avatar_video_lost(&a);
+    avatar_video_flush(&a);
+    assert(g.units == 1 && g.len == one[1]);
     /* Garbage does no harm */
     for (int k = 0; k < 400000; k++) {
         const uint8_t b = (uint8_t)(rnd() % 7 ? rnd() % 4 : rnd());

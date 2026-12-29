@@ -40,9 +40,9 @@ void avatar_video_free(avatar_video *v) {
     v->buf = NULL;
 }
 
-/* The first n bytes are an access unit: out with them */
+/* The first n bytes are an access unit: out with them. n = 0: a loss cut all there was of the picture, and `hurt` stays for the next one */
 static void unit_out(avatar_video *v, size_t n) {
-    if (v->picture) {
+    if (v->picture && n) {
         if (v->key && !v->hurt && (v->open || v->sets == 7)) v->open = 1;
         if (v->open) {
             v->units++;
