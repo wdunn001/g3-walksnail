@@ -329,10 +329,9 @@ static int send_generated(const walk_rec *h, const uint8_t *body, size_t sample_
 }
 
 /* A generated stream on a link of its own: bursts are followed until the DSP takes over, and its blocks come until it is given up.
- * In half of the rounds records are damaged and sealed again; in the others each step has to succeed. */
-static void fuzz_follow_round(void) {
+ * bent: records are damaged and sealed again. Otherwise each step has to succeed, up to the DSP and back. */
+static void fuzz_follow_round(int bent) {
     const uint32_t format = rnd(WALK_F_COUNT), plan_pick = rnd(g_picks[format]);
-    const int bent = rnd(2u) == 0u;
     walk_link link;
     const walk_sink sink = { 0 };
     const int opened = walk_link_open(&link, format, plan_pick, &g_fuzz_ops, &sink);
@@ -626,7 +625,7 @@ static void fuzz_parse_round_kind(unsigned kind) {
 static void fuzz_parse_round(unsigned round) {
     (void)round;
     const unsigned kind = rnd(20u);
-    if (kind == 19u) fuzz_follow_round(); /* kinds from 19 on are scripted */
+    if (kind == 19u) fuzz_follow_round(rnd(2u) == 0u); /* kinds from 19 on are scripted */
     else fuzz_parse_round_kind(kind);
 }
 
@@ -1063,7 +1062,13 @@ int main(int argc, char **argv) {
         assert(base_p);
         const walk_transfer_fuzz_hit base = *base_p;
         for (unsigned r = 0; r < rounds; r++) {
-            if (r == 0) fuzz_parse_round_kind(18);
+            /* The first two rounds are generated like the others, but of a kind and undamaged: whatever the seed draws later,
+             * the timer has turned, windows were lost, and a link has gone to the DSP and back */
+            if (r == 0) {
+                g_whole = 1;
+                fuzz_parse_round_kind(18);
+                g_whole = 0;
+            } else if (r == 1) fuzz_follow_round(0);
             else if (rnd(12) == 0) fuzz_feed_round(r);
             else fuzz_parse_round(r);
         }
