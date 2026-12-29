@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "avatar_phy.h"
 #include "avatar_sim.h"
 #include "walk_feed.h"
 #include "walk_link.h"
@@ -242,7 +243,8 @@ static void *avatar_decode_loop(void *arg) {
     assert(rx);
     uint64_t sample = 4294967296ull * 35 / 192 - 3ull * (uint64_t)PERIOD;
     enum { CHUNK = 4096u };
-    int16_t iqbuf[CHUNK * 2u];
+    int16_t *iqbuf = malloc((size_t)CHUNK * 2u * sizeof *iqbuf);
+    assert(iqbuf);
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
         for (unsigned i = 0; i < CHUNK; i++) {
             const uint64_t at = (sample + i) % (uint64_t)PERIOD;
@@ -267,6 +269,7 @@ static void *avatar_decode_loop(void *arg) {
     }
     ops->flush(rx);
     ops->close(rx);
+    free(iqbuf);
     return NULL;
 }
 
@@ -310,10 +313,14 @@ static void run_once(unsigned ms) {
     atomic_store_explicit(&g_link_windows, 0u, memory_order_release);
     atomic_store_explicit(&g_avatar_units, 0u, memory_order_release);
 
+    pthread_attr_t big_stack;
+    assert(!pthread_attr_init(&big_stack));
+    assert(!pthread_attr_setstacksize(&big_stack, 16u * 1024u * 1024u));
     pthread_t recv, stats, avatar;
     assert(pthread_create(&recv, NULL, receiver_loop, NULL) == 0);
     assert(pthread_create(&stats, NULL, stats_loop, NULL) == 0);
-    assert(pthread_create(&avatar, NULL, avatar_decode_loop, NULL) == 0);
+    assert(pthread_create(&avatar, &big_stack, avatar_decode_loop, NULL) == 0);
+    pthread_attr_destroy(&big_stack);
 
     const uint64_t end = (uint64_t)ms * 1000u;
     struct timespec t0;
@@ -345,6 +352,7 @@ static void run_once(unsigned ms) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    (void)avatar_phy_get();
     video_load();
 
 #if defined(__SANITIZE_THREAD__)

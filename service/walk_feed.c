@@ -173,6 +173,7 @@ walk_window *walk_feed_next(walk_feed *f, int ms) {
 void walk_feed_done(walk_feed *f, walk_window *w) {
     pthread_mutex_lock(&f->lock);
     f->idle[f->idles++] = w;
+    pthread_cond_signal(&f->some);
     pthread_mutex_unlock(&f->lock);
 }
 

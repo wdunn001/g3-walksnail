@@ -37,30 +37,38 @@ INIT_BIN=/tmp/walk_avatar_init_tsan_test
 have_tsan() {
   local probe_src=/tmp/walk_tsan_probe_$$.c
   local probe_bin=/tmp/walk_tsan_probe_$$
+  local probe_log=/tmp/walk_tsan_probe_$$.log
   cat >"${probe_src}" <<'EOF'
-#include "walk_radio_sim.h"
+#include <pthread.h>
 
-static void probe_air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
-  (void)sample;
-  memset(out, 0, 8u * n);
+static void *probe_worker(void *arg) {
+  return arg;
 }
-static void probe_host(const uint8_t *data, size_t n) {
-  (void)data;
-  (void)n;
-}
-
 int main(void) {
-  sim_init(0, 0, probe_air, probe_host);
+  pthread_t t;
+  if (pthread_create(&t, NULL, probe_worker, NULL)) return 1;
+  if (pthread_join(t, NULL)) return 1;
   return 0;
 }
 EOF
-  if cc -std=c11 -Wall -Wextra -Werror -Itest -Iinclude -Igen -I"${TG_SDK}" -no-pie -O1 -g -fsanitize=thread "${probe_src}" -o "${probe_bin}" -lm -lpthread >/dev/null 2>&1 &&
-      "${probe_bin}" >/dev/null 2>&1; then
-    rm -f "${probe_src}" "${probe_bin}"
-    return 0
+  if ! cc -std=c11 -Wall -Wextra -Werror -no-pie -O1 -g -fsanitize=thread "${probe_src}" -o "${probe_bin}" -lpthread >"${probe_log}" 2>&1; then
+    echo "lane-w-tsan: thread sanitizer probe compile failed" >&2
+    cat "${probe_log}" >&2
+    rm -f "${probe_src}" "${probe_bin}" "${probe_log}"
+    return 1
   fi
-  rm -f "${probe_src}" "${probe_bin}"
-  return 1
+  if ! "${probe_bin}" >"${probe_log}" 2>&1; then
+    echo "lane-w-tsan: thread sanitizer probe run failed" >&2
+    cat "${probe_log}" >&2
+    rm -f "${probe_src}" "${probe_bin}" "${probe_log}"
+    return 1
+  fi
+  if [[ -s "${probe_log}" ]]; then
+    echo "lane-w-tsan: thread sanitizer probe output:" >&2
+    cat "${probe_log}" >&2
+  fi
+  rm -f "${probe_src}" "${probe_bin}" "${probe_log}"
+  return 0
 }
 
 run_init_test() {
@@ -82,6 +90,7 @@ if have_tsan; then
   run_init_test tsan
   echo "lane-w-tsan: avatar init TSan run OK"
   echo "lane-w-tsan: running thread sanitizer build (feed, link, Avatar IQ)"
+  export WALK_TSAN_MS="${WALK_TSAN_MS:-15000}"
   run_thread_test tsan
   echo "lane-w-tsan: thread sanitizer run OK"
 else

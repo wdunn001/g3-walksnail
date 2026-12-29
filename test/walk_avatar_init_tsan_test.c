@@ -30,7 +30,7 @@ static void *phy_worker(void *arg) {
 static void *fft_worker(void *arg) {
     (void)arg;
     pthread_barrier_wait(&g_bar);
-    static avatar_ci16 in[2048], out[2048];
+    avatar_ci16 in[2048], out[2048];
     memset(in, 0, sizeof in);
     avatar_fft(in, out, 2048);
     return NULL;
