@@ -9,11 +9,22 @@
 #include <string.h>
 
 #include "avatar_dsp.h"
+#include "avatar_receiver_fuzz.h"
 #include "avatar_rx.h"
 #include "avatar_stream.h"
 #include "walk_receiver.h"
 #include "walk_stream.h"
 #include "walk_track.h"
+
+#ifdef AVATAR_RECEIVER_FUZZ_COUNTERS
+static avatar_receiver_fuzz_hit g_rx_fuzz_hit;
+
+void avatar_receiver_fuzz_hit_reset(void) { memset(&g_rx_fuzz_hit, 0, sizeof g_rx_fuzz_hit); }
+const avatar_receiver_fuzz_hit *avatar_receiver_fuzz_hits(void) { return &g_rx_fuzz_hit; }
+#define RX_HIT(F) (g_rx_fuzz_hit.F++)
+#else
+#define RX_HIT(F) ((void)0)
+#endif
 
 enum {
     ROOM = 3 * AVATAR_BURST,          /* samples kept of each antenna */
@@ -75,7 +86,16 @@ static int db(uint64_t a, uint64_t b) {
 static void tell(radio_rx *rx) {
     if (rx->samples < AVATAR_RATE_HZ / 4 || !rx->sink.telemetry) return;
     /* The DSP does not tell the noise: how many words were right, and how much work they were */
-    const int quality = rx->dsp_words ? (int)((uint64_t)rx->dsp_right * 100 / rx->dsp_words) - (int)(rx->dsp_passes * 10 / (rx->dsp_pairs ? rx->dsp_pairs : 1)) : 4 * rx->snr_db;
+    if (rx->dsp_words) RX_HIT(tell_dsp);
+    else RX_HIT(tell_snr);
+    int quality = 4 * rx->snr_db;
+    if (rx->dsp_words) {
+        const uint64_t right = (uint64_t)rx->dsp_right * 100u / rx->dsp_words;
+        const uint64_t pairs = rx->dsp_pairs ? rx->dsp_pairs : 1u;
+        const uint64_t penalty = (uint64_t)rx->dsp_passes * 10u / pairs;
+        const int64_t q = (int64_t)right - (int64_t)penalty;
+        quality = q < -0x3fffffff ? -0x3fffffff : q > 0x3fffffff ? 0x3fffffff : (int)q;
+    }
     const walk_telemetry t = {
         .linked = rx->bursts > 0,
         .kbps = (int32_t)((rx->stream.video_bytes - rx->bytes) * 8ull * (AVATAR_RATE_HZ / 1000) / rx->samples),
@@ -88,9 +108,11 @@ static void tell(radio_rx *rx) {
 }
 
 static void drop(radio_rx *rx, int n) {
+    const int move = n < ROOM ? n : ROOM;
+    if (n > ROOM) RX_HIT(drop_clamp);
     for (int a = 0; a < AVATAR_ANTS; a++) {
         const int left = rx->end[a] > n ? rx->end[a] - n : 0;
-        memmove(rx->x[a], rx->x[a] + n, (size_t)left * sizeof *rx->x[a]);
+        if (left) memmove(rx->x[a], rx->x[a] + move, (size_t)left * sizeof *rx->x[a]);
         rx->end[a] = left;
     }
     rx->from = rx->from > n ? rx->from - n : 0;
@@ -113,19 +135,24 @@ static void work(radio_rx *rx, int last) {
         avatar_found f;
         /* the search sees a start signal's best place only with some of what follows it */
         const int to = end - AVATAR_START - 4096;
-        if (to <= rx->from || !avatar_find(x, ants, end, rx->from, to, &f)) {
+        if (to <= rx->from) break;
+        if (!avatar_find(x, ants, end, rx->from, to, &f)) {
             if (to > rx->from) rx->from = to;
+            RX_HIT(work_no_find);
             break;
         }
         if (f.at + AVATAR_BURST + AFTER > end && !last) {
             if (f.at - 1024 > rx->from) rx->from = f.at - 1024;
+            RX_HIT(work_wait);
             break;
         }
         const int good = avatar_receive(rx->burst, &rx->cfg, x, end, &f);
         if (good < 0) {
             rx->from = f.at + 1024;
+            RX_HIT(work_fail);
             continue;
         }
+        RX_HIT(work_ok);
         for (int k = 0; k < AVATAR_BLOCKS; k++) avatar_stream_block(&rx->stream, rx->burst->block[k].data, rx->burst->block[k].words, rx->burst->block[k].good);
         rx->bursts += good > 0;
         for (int k = 0; k < AVATAR_BLOCKS; k++) {
@@ -136,13 +163,19 @@ static void work(radio_rx *rx, int last) {
         rx->snr_db = db(rx->burst->signal, rx->burst->noise);
         rx->from = f.at + AVATAR_BURST - 1024;
     }
-    if (rx->from > AVATAR_QUIET) drop(rx, rx->from - AVATAR_QUIET);
+    if (rx->from > AVATAR_QUIET) {
+        RX_HIT(drop_quiet);
+        drop(rx, rx->from - AVATAR_QUIET);
+    }
     tell(rx);
 }
 
 static int radio_iq(void *ctx, const walk_iq *iq) {
     radio_rx *rx = ctx;
-    if (iq->rate_hz != AVATAR_RATE_HZ || iq->antenna >= AVATAR_ANTS) return -1;
+    if (iq->rate_hz != AVATAR_RATE_HZ || iq->antenna >= AVATAR_ANTS) {
+        RX_HIT(iq_bad);
+        return -1;
+    }
     const int a = iq->antenna;
     int *end = &rx->end[a];
     /* its place by the timer: the antennas' blocks may come in any order, and some not at all */
@@ -150,6 +183,7 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
     else rx->tick += (int32_t)(iq->tick - (uint32_t)rx->tick);
     int64_t to = (rx->tick * PER + TICKS / 2) / TICKS;
     if (rx->begun && (to < rx->base - ROOM || to > rx->base + 2 * ROOM)) {
+        RX_HIT(gap_restart);
         work(rx, 1); /* a long gap */
         restart(rx);
     }
@@ -160,11 +194,16 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
     size_t left = iq->samples;
     if (to < rx->base + *end) { /* came before, or is gone */
         const uint64_t skip = (uint64_t)(rx->base + *end - to);
-        if (skip >= left) return 0;
+        if (skip >= left) {
+            RX_HIT(iq_late_whole);
+            return 0;
+        }
+        RX_HIT(iq_late_part);
         from += 2 * skip, left -= (size_t)skip, to += (int64_t)skip;
     }
     while (left) {
         if (to - rx->base >= ROOM) {
+            RX_HIT(iq_room);
             /* an antenna that has fallen silent must not hold up the others */
             for (int k = 0; k < AVATAR_ANTS; k++) if (rx->end[k] < ROOM / 2) rx->heard &= ~(1 << k);
             work(rx, 0);
@@ -172,7 +211,10 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
             continue;
         }
         const int at = (int)(to - rx->base);
-        if (at > *end) memset(rx->x[a] + *end, 0, (size_t)(at - *end) * sizeof(avatar_ci16));
+        if (at > *end) {
+            RX_HIT(iq_gap_zero);
+            memset(rx->x[a] + *end, 0, (size_t)(at - *end) * sizeof(avatar_ci16));
+        }
         const size_t n = left < (size_t)(ROOM - at) ? left : (size_t)(ROOM - at);
         for (size_t k = 0; k < n; k++) rx->x[a][at + (int)k] = (avatar_ci16){ from[2 * k], from[2 * k + 1] };
         from += 2 * n, left -= n, to += (int64_t)n;
@@ -187,10 +229,28 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
 static int radio_dsp(void *ctx, const walk_dsp_result *r) {
     radio_rx *rx = ctx;
     walk_rec b;
-    if (r->type != WALK_DSP_AVATAR || r->len < sizeof b) return -1;
+    if (r->type != WALK_DSP_AVATAR) {
+        RX_HIT(dsp_type);
+        return -1;
+    }
+    if (r->len < sizeof b) {
+        RX_HIT(dsp_short);
+        return -1;
+    }
     memcpy(&b, r->data + r->len - sizeof b, sizeof b);
     const uint32_t bytes = walk_dsp_bytes(b.w[WALK_B_WHAT] >> 8 & 0xffu);
-    if (!walk_rec_ok(&b, WALK_BLOCK_MAGIC) || !bytes || r->len != bytes + sizeof b) return -1;
+    if (!walk_rec_ok(&b, WALK_BLOCK_MAGIC)) {
+        RX_HIT(dsp_magic);
+        return -1;
+    }
+    if (!bytes) {
+        RX_HIT(dsp_bytes);
+        return -1;
+    }
+    if (r->len != bytes + sizeof b) {
+        RX_HIT(dsp_len);
+        return -1;
+    }
     const int pairs = (int)(bytes / AVATAR_DSP_PAIR);
     const uint64_t good = avatar_dsp_block(r->data, pairs, b.w[WALK_B_GOOD] | (uint64_t)b.w[WALK_B_GOOD_2] << 32, rx->data);
     /* samples of before, if some come again, are not to be put behind these */
@@ -200,14 +260,20 @@ static int radio_dsp(void *ctx, const walk_dsp_result *r) {
     rx->dsp_pairs += (uint32_t)__builtin_popcount(b.w[WALK_B_DONE]), rx->dsp_passes += b.w[WALK_B_PASSES];
     rx->bursts += good != 0;
     rx->samples += WALK_PERIOD_256 / 256 / AVATAR_BLOCKS;
+    RX_HIT(dsp_ok);
     tell(rx);
     return 0;
 }
 
-static uint32_t radio_how(void *ctx) { return ((const radio_rx *)ctx)->how; }
+static uint32_t radio_how(void *ctx) {
+    const uint32_t how = ((const radio_rx *)ctx)->how;
+    if (how) RX_HIT(dsp_how);
+    return how;
+}
 
 static void radio_flush(void *ctx) {
     radio_rx *rx = ctx;
+    RX_HIT(flush_path);
     work(rx, 1);
     restart(rx);
     avatar_stream_flush(&rx->stream);
