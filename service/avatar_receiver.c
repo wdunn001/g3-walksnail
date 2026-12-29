@@ -88,7 +88,14 @@ static void tell(radio_rx *rx) {
     /* The DSP does not tell the noise: how many words were right, and how much work they were */
     if (rx->dsp_words) RX_HIT(tell_dsp);
     else RX_HIT(tell_snr);
-    const int quality = rx->dsp_words ? (int)((uint64_t)rx->dsp_right * 100 / rx->dsp_words) - (int)(rx->dsp_passes * 10 / (rx->dsp_pairs ? rx->dsp_pairs : 1)) : 4 * rx->snr_db;
+    int quality = 4 * rx->snr_db;
+    if (rx->dsp_words) {
+        const uint64_t right = (uint64_t)rx->dsp_right * 100u / rx->dsp_words;
+        const uint64_t pairs = rx->dsp_pairs ? rx->dsp_pairs : 1u;
+        const uint64_t penalty = (uint64_t)rx->dsp_passes * 10u / pairs;
+        const int64_t q = (int64_t)right - (int64_t)penalty;
+        quality = q < -0x3fffffff ? -0x3fffffff : q > 0x3fffffff ? 0x3fffffff : (int)q;
+    }
     const walk_telemetry t = {
         .linked = rx->bursts > 0,
         .kbps = (int32_t)((rx->stream.video_bytes - rx->bytes) * 8ull * (AVATAR_RATE_HZ / 1000) / rx->samples),
@@ -101,9 +108,11 @@ static void tell(radio_rx *rx) {
 }
 
 static void drop(radio_rx *rx, int n) {
+    const int move = n < ROOM ? n : ROOM;
+    if (n > ROOM) RX_HIT(drop_clamp);
     for (int a = 0; a < AVATAR_ANTS; a++) {
         const int left = rx->end[a] > n ? rx->end[a] - n : 0;
-        memmove(rx->x[a], rx->x[a] + n, (size_t)left * sizeof *rx->x[a]);
+        if (left) memmove(rx->x[a], rx->x[a] + move, (size_t)left * sizeof *rx->x[a]);
         rx->end[a] = left;
     }
     rx->from = rx->from > n ? rx->from - n : 0;
@@ -186,10 +195,10 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
     if (to < rx->base + *end) { /* came before, or is gone */
         const uint64_t skip = (uint64_t)(rx->base + *end - to);
         if (skip >= left) {
-            RX_HIT(iq_late_skip);
+            RX_HIT(iq_late_whole);
             return 0;
         }
-        RX_HIT(iq_late_skip);
+        RX_HIT(iq_late_part);
         from += 2 * skip, left -= (size_t)skip, to += (int64_t)skip;
     }
     while (left) {

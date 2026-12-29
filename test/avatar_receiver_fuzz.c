@@ -1,7 +1,7 @@
 /*
  * avatar_receiver_fuzz.c — deterministic ASan/UBSan fuzz of walk_receiver_radio() (service/avatar_receiver.c) and the receive path it drives.
  *
- * Structured rounds mix valid sim bursts, hostile IQ timing, and corrupt DSP blocks. Counters in avatar_receiver.c must all be non-zero.
+ * Structured rounds mix valid sim bursts, hostile IQ timing, and corrupt DSP blocks. Required deep-path counters in avatar_receiver.c must all be non-zero.
  *
  * avatar_receiver_fuzz [ROUNDS]
  *
@@ -22,16 +22,21 @@
 #define ROUNDS_DEFAULT 2000u
 #define SEEDS 3
 
-enum { IQ_PAD = 3u * 119296u + 512u };
+enum { RX_ROOM = 3u * AVATAR_BURST, IQ_PAD = RX_ROOM + 512u };
 
 static uint32_t g_rng;
 static unsigned g_telem;
 
-static uint32_t rnd(uint32_t n) {
+static uint32_t rnd32(void) {
     g_rng ^= g_rng << 13;
     g_rng ^= g_rng >> 17;
     g_rng ^= g_rng << 5;
-    return n ? g_rng % n : 0u;
+    return g_rng;
+}
+
+static uint32_t rnd(uint32_t n) {
+    const uint32_t v = rnd32();
+    return n ? v % n : 0u;
 }
 
 static uint32_t tick_of(uint64_t sample) { return (uint32_t)(sample * 192u / 35u); }
@@ -85,18 +90,39 @@ static walk_rec *rec_at(uint8_t *buf, uint32_t body_bytes) {
     return (walk_rec *)(buf + body_bytes);
 }
 
-static size_t seal_dsp(uint8_t *buf, size_t cap, uint32_t dsp_nyb, unsigned block, uint32_t flags, uint64_t good) {
-    const uint32_t body = walk_dsp_bytes(dsp_nyb);
-    if (!body || body + sizeof(walk_rec) > cap) return 0;
-    memset(buf, (int)rnd(256), body);
-    walk_rec *r = rec_at(buf, body);
+static uint32_t pair_mask(uint32_t pairs) {
+    if (!pairs) return 0u;
+    if (pairs >= 32u) return 0xffffffffu;
+    return (1u << pairs) - 1u;
+}
+
+static void fill_bytes(uint8_t *buf, size_t n) {
+    for (size_t i = 0; i < n; i++) buf[i] = (uint8_t)rnd(256u);
+}
+
+static void seal_rec(walk_rec *r, uint32_t dsp_nyb, unsigned block, uint32_t flags, uint64_t good, uint32_t done, uint32_t passes) {
     memset(r, 0, sizeof *r);
     r->w[WALK_B_MAGIC] = WALK_BLOCK_MAGIC;
     r->w[WALK_B_WHAT] = (block & 3u) | (dsp_nyb << 8) | (flags << 16);
     r->w[WALK_B_GOOD] = (uint32_t)good;
     r->w[WALK_B_GOOD_2] = (uint32_t)(good >> 32);
-    r->w[WALK_B_DONE] = (uint32_t)((1u << (body / AVATAR_DSP_PAIR)) - 1u);
+    r->w[WALK_B_DONE] = done;
+    r->w[WALK_B_PASSES] = passes;
     walk_rec_seal(r);
+}
+
+static void seal_tail(uint8_t *buf, size_t len, uint32_t dsp_nyb, unsigned block, uint32_t flags, uint64_t good, uint32_t done, uint32_t passes) {
+    assert(len >= sizeof(walk_rec));
+    walk_rec r;
+    seal_rec(&r, dsp_nyb, block, flags, good, done, passes);
+    memcpy(buf + len - sizeof(r), &r, sizeof(r));
+}
+
+static size_t seal_dsp(uint8_t *buf, size_t cap, uint32_t dsp_nyb, unsigned block, uint32_t flags, uint64_t good, uint32_t done, uint32_t passes) {
+    const uint32_t body = walk_dsp_bytes(dsp_nyb);
+    if (!body || body + sizeof(walk_rec) > cap) return 0;
+    fill_bytes(buf, body);
+    seal_rec(rec_at(buf, body), dsp_nyb, block, flags, good, done, passes);
     return body + sizeof(walk_rec);
 }
 
@@ -175,8 +201,8 @@ static void scenario_late_and_zero(void *rx, const walk_receiver_ops *ops) {
     free(iq);
 }
 
-/* Regression: skip entire chunk when overlap exceeds the packet (late iq_late_skip return 0). */
-static void regression_late_whole_skip(void *rx, const walk_receiver_ops *ops) {
+/* Ensure whole-packet late skip and return 0 are both exercised. */
+static void scenario_late_whole_skip(void *rx, const walk_receiver_ops *ops) {
     int16_t iq[4] = { 1, 2, 3, 4 };
     const walk_iq pkt = { .iq = iq, .samples = 1, .rate_hz = AVATAR_RATE_HZ, .tick = 0, .antenna = 0 };
     assert(ops->push_iq(rx, &pkt) == 0);
@@ -184,22 +210,41 @@ static void regression_late_whole_skip(void *rx, const walk_receiver_ops *ops) {
     assert(ops->push_iq(rx, &late) == 0);
 }
 
+/* Regression: drop() must clamp memmove source offset when logical skip exceeds ROOM. */
+static void regression_drop_clamp(void *rx, const walk_receiver_ops *ops) {
+    int16_t iq[2] = { 7, -7 };
+    const uint64_t at = 2000u;
+    push_ok(rx, ops, 0, at, iq, 1u);
+    push_ok(rx, ops, 0, at + (7u * RX_ROOM) / 4u, iq, 1u);
+}
+
 static void scenario_dsp_malformed(void *rx, const walk_receiver_ops *ops) {
     static uint8_t buf[WALK_BLOCKS_MAX];
     const uint32_t mods[] = { 1u, 2u, 3u };
     for (unsigned i = 0; i < 12u; i++) {
         const uint32_t m = mods[i % 3u];
-        const size_t full = seal_dsp(buf, sizeof buf, m, i & 3u, 0, ~0ull);
+        const uint32_t pairs = walk_dsp_bytes(m) / AVATAR_DSP_PAIR;
+        const uint32_t done = pair_mask(pairs);
+        const size_t full = seal_dsp(buf, sizeof buf, m, i & 3u, 0u, ~0ull, done, 0u);
         assert(full);
         if (i == 3u) buf[full - 4u] ^= 0xffu;
         if (i == 4u) buf[0] ^= 1u;
-        if (i == 5u) push_dsp(rx, ops, buf, full - 10u, tick_of(90000u + i));
+        if (i == 5u) {
+            const size_t short_len = full - 10u;
+            seal_tail(buf, short_len, m, i & 3u, 0u, ~0ull, done, 0u);
+            push_dsp(rx, ops, buf, short_len, tick_of(90000u + i));
+        }
         else if (i == 6u) {
             walk_rec *r = rec_at(buf, walk_dsp_bytes(m));
             r->w[WALK_B_WHAT] = (r->w[WALK_B_WHAT] & 0xffff00ffu);
             walk_rec_seal(r);
             push_dsp(rx, ops, buf, full, tick_of(90000u + i));
-        } else if (i == 7u) push_dsp(rx, ops, buf, full + 8u, tick_of(90000u + i));
+        } else if (i == 7u) {
+            const size_t long_len = full + 8u;
+            assert(long_len <= sizeof buf);
+            seal_tail(buf, long_len, m, i & 3u, 0u, ~0ull, done, 0u);
+            push_dsp(rx, ops, buf, long_len, tick_of(90000u + i));
+        }
         else push_dsp(rx, ops, buf, full, tick_of(90000u + i));
     }
 }
@@ -227,9 +272,26 @@ static void scenario_dsp_ok_and_telem(void *rx, const walk_receiver_ops *ops) {
         free(iq);
         at += chunk;
     }
-    const size_t len = seal_dsp(buf, sizeof buf, 2u, 0, 0, 3u);
+    const uint32_t pairs = walk_dsp_bytes(2u) / AVATAR_DSP_PAIR;
+    const size_t len = seal_dsp(buf, sizeof buf, 2u, 0u, 0u, 3u, pair_mask(pairs), 0u);
     assert(len);
     push_dsp(rx, ops, buf, len, tick_of(at));
+}
+
+/* Regression: PASS arithmetic must stay defined for huge PASS counts and zero DONE mask. */
+static void regression_dsp_passes_wrap(void *rx, const walk_receiver_ops *ops) {
+    static uint8_t buf[WALK_BLOCKS_MAX];
+    const uint32_t nyb = 1u;
+    const unsigned before = g_telem;
+    const size_t first = seal_dsp(buf, sizeof buf, nyb, 0u, 0u, ~0ull, 0u, 0x40000000u);
+    assert(first);
+    push_dsp(rx, ops, buf, first, tick_of(1300000u));
+    for (unsigned i = 0; i < 256u && g_telem == before; i++) {
+        const size_t len = seal_dsp(buf, sizeof buf, nyb, i & 3u, 0u, ~0ull, 0u, 0u);
+        assert(len);
+        push_dsp(rx, ops, buf, len, tick_of(1301000u + i));
+    }
+    assert(g_telem > before);
 }
 
 static void scenario_flush_partial(void *rx, const walk_receiver_ops *ops) {
@@ -237,6 +299,26 @@ static void scenario_flush_partial(void *rx, const walk_receiver_ops *ops) {
     sim_one_burst(rx, ops, &at, 2, 35.0, 1);
     if (ops->dsp_how) (void)ops->dsp_how(rx);
     ops->flush(rx);
+}
+
+static void scenario_force_work_fail(void *rx, const walk_receiver_ops *ops) {
+    const size_t n = AVATAR_BURST + AVATAR_START + 8192u;
+    int16_t *iq = iq_exact(n, NULL, NULL);
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t p = (uint32_t)(i & 1023u);
+        const int16_t v = (int16_t)(((int)((p * 73u) & 2047u)) - 1024);
+        iq[2 * i] = v;
+        iq[2 * i + 1] = (int16_t)(v / 2);
+    }
+    uint64_t at = 1500000u;
+    for (size_t off = 0; off < n; ) {
+        const size_t chunk = n - off < 4096u ? n - off : 4096u;
+        push_ok(rx, ops, 0, at + off, iq + 2 * off, chunk);
+        off += chunk;
+    }
+    free(iq);
+    ops->flush(rx);
+    assert(avatar_receiver_fuzz_hits()->work_fail > 0u);
 }
 
 static void fuzz_round(void *rx, const walk_receiver_ops *ops, unsigned r) {
@@ -248,20 +330,21 @@ static void fuzz_round(void *rx, const walk_receiver_ops *ops, unsigned r) {
     case 1:
     case 2: {
         static uint8_t buf[WALK_BLOCKS_MAX];
-        const size_t n = 1u + rnd((uint32_t)(sizeof buf - sizeof(walk_rec)));
-        uint8_t *p = malloc(n);
-        assert(p);
-        for (size_t i = 0; i < n; i++) p[i] = (uint8_t)rnd(256);
-        if (n >= sizeof(walk_rec)) {
-            const uint32_t tail = (uint32_t)((n - sizeof(walk_rec)) & ~(sizeof(uint32_t) - 1u));
-            if (tail + sizeof(walk_rec) <= n) {
-                walk_rec *rec = rec_at(p, tail);
-                rec->w[WALK_B_MAGIC] = WALK_BLOCK_MAGIC;
-                walk_rec_seal(rec);
-            }
-        }
-        push_dsp(rx, ops, p, n, tick_of(at));
-        free(p);
+        const uint32_t nyb = 1u + rnd(3u);
+        const uint32_t pairs = walk_dsp_bytes(nyb) / AVATAR_DSP_PAIR;
+        const uint32_t done_all = pair_mask(pairs);
+        const uint32_t done = rnd(3u) == 0u ? 0u : (rnd(3u) == 1u ? done_all : rnd(done_all + 1u));
+        const uint32_t passes_pick = rnd(6u);
+        const uint32_t passes = passes_pick == 0u ? 0u :
+                                passes_pick == 1u ? 1u :
+                                passes_pick == 2u ? 16u :
+                                passes_pick == 3u ? 0x40000000u :
+                                passes_pick == 4u ? 0xffffffffu : rnd32();
+        const uint64_t good = (uint64_t)rnd32() | ((uint64_t)rnd32() << 32);
+        const uint32_t flags = rnd(16u);
+        const size_t len = seal_dsp(buf, sizeof buf, nyb, rnd(4u), flags, good, done, passes);
+        assert(len);
+        push_dsp(rx, ops, buf, len, tick_of(at));
         break;
     }
     default: {
@@ -281,7 +364,8 @@ static void assert_hits(void) {
 #define NEED(F) assert(h->F > 0u)
     NEED(iq_bad);
     NEED(gap_restart);
-    NEED(iq_late_skip);
+    NEED(iq_late_whole);
+    NEED(iq_late_part);
     NEED(iq_room);
     NEED(iq_gap_zero);
     NEED(work_no_find);
@@ -289,6 +373,7 @@ static void assert_hits(void) {
     NEED(work_fail);
     NEED(work_ok);
     NEED(drop_quiet);
+    NEED(drop_clamp);
     NEED(tell_snr);
     NEED(tell_dsp);
     NEED(dsp_type);
@@ -301,11 +386,11 @@ static void assert_hits(void) {
     NEED(dsp_how);
 #undef NEED
     assert(g_telem > 0u);
-    printf("avatar_receiver_fuzz: hits iq %u gap %u late %u room %u zero %u find %u wait %u fail %u ok %u "
-           "drop %u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u\n",
-           h->iq_bad, h->gap_restart, h->iq_late_skip, h->iq_room, h->iq_gap_zero, h->work_no_find, h->work_wait,
-           h->work_fail, h->work_ok, h->drop_quiet, h->tell_snr, h->tell_dsp, h->dsp_type, h->dsp_short, h->dsp_magic,
-           h->dsp_bytes, h->dsp_len, h->dsp_ok, h->flush_path, h->dsp_how, g_telem);
+    printf("avatar_receiver_fuzz: hits iq %u gap %u late %u/%u room %u zero %u find %u wait %u fail %u ok %u "
+           "drop %u/%u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u\n",
+           h->iq_bad, h->gap_restart, h->iq_late_whole, h->iq_late_part, h->iq_room, h->iq_gap_zero, h->work_no_find,
+           h->work_wait, h->work_fail, h->work_ok, h->drop_quiet, h->drop_clamp, h->tell_snr, h->tell_dsp, h->dsp_type,
+           h->dsp_short, h->dsp_magic, h->dsp_bytes, h->dsp_len, h->dsp_ok, h->flush_path, h->dsp_how, g_telem);
 }
 
 static void run_seed(uint32_t seed, unsigned rounds) {
@@ -318,7 +403,8 @@ static void run_seed(uint32_t seed, unsigned rounds) {
     assert(rx);
     scenario_rejects(rx, ops);
     scenario_late_and_zero(rx, ops);
-    regression_late_whole_skip(rx, ops);
+    scenario_late_whole_skip(rx, ops);
+    regression_drop_clamp(rx, ops);
     scenario_dsp_malformed(rx, ops);
     uint64_t sim_at = 300000u;
     for (unsigned i = 0; i < 4u; i++) {
@@ -328,7 +414,9 @@ static void run_seed(uint32_t seed, unsigned rounds) {
     for (unsigned i = 0; i < 6u; i++) sim_one_burst(rx, ops, &sim_at, 1, 2.5, 0);
     scenario_tell_snr(rx, ops);
     scenario_dsp_ok_and_telem(rx, ops);
+    regression_dsp_passes_wrap(rx, ops);
     scenario_flush_partial(rx, ops);
+    scenario_force_work_fail(rx, ops);
     scenario_gap_and_room(rx, ops);
     for (unsigned r = 0; r < rounds; r++) fuzz_round(rx, ops, r);
     ops->flush(rx);

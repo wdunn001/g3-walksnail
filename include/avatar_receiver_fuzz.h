@@ -10,7 +10,8 @@
 typedef struct {
     unsigned iq_bad;
     unsigned gap_restart;
-    unsigned iq_late_skip;
+    unsigned iq_late_whole;
+    unsigned iq_late_part;
     unsigned iq_room;
     unsigned iq_gap_zero;
     unsigned work_no_find;
@@ -18,6 +19,7 @@ typedef struct {
     unsigned work_fail;
     unsigned work_ok;
     unsigned drop_quiet;
+    unsigned drop_clamp;
     unsigned tell_snr;
     unsigned tell_dsp;
     unsigned dsp_type;
