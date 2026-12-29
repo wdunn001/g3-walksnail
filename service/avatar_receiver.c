@@ -108,11 +108,9 @@ static void tell(radio_rx *rx) {
 }
 
 static void drop(radio_rx *rx, int n) {
-    const int move = n < ROOM ? n : ROOM;
-    if (n > ROOM) RX_HIT(drop_clamp);
     for (int a = 0; a < AVATAR_ANTS; a++) {
         const int left = rx->end[a] > n ? rx->end[a] - n : 0;
-        if (left) memmove(rx->x[a], rx->x[a] + move, (size_t)left * sizeof *rx->x[a]);
+        if (left) memmove(rx->x[a], rx->x[a] + n, (size_t)left * sizeof *rx->x[a]);
         rx->end[a] = left;
     }
     rx->from = rx->from > n ? rx->from - n : 0;

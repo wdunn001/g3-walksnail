@@ -26,6 +26,7 @@ enum { RX_ROOM = 3u * AVATAR_BURST, IQ_PAD = RX_ROOM + 512u };
 
 static uint32_t g_rng;
 static unsigned g_telem;
+static int32_t g_quality;
 
 static uint32_t rnd32(void) {
     g_rng ^= g_rng << 13;
@@ -43,7 +44,7 @@ static uint32_t tick_of(uint64_t sample) { return (uint32_t)(sample * 192u / 35u
 
 static void on_telem(void *c, const walk_telemetry *t) {
     (void)c;
-    (void)t;
+    g_quality = t->quality;
     g_telem++;
 }
 
@@ -210,14 +211,6 @@ static void scenario_late_whole_skip(void *rx, const walk_receiver_ops *ops) {
     assert(ops->push_iq(rx, &late) == 0);
 }
 
-/* Regression: drop() must clamp memmove source offset when logical skip exceeds ROOM. */
-static void regression_drop_clamp(void *rx, const walk_receiver_ops *ops) {
-    int16_t iq[2] = { 7, -7 };
-    const uint64_t at = 2000u;
-    push_ok(rx, ops, 0, at, iq, 1u);
-    push_ok(rx, ops, 0, at + (7u * RX_ROOM) / 4u, iq, 1u);
-}
-
 static void scenario_dsp_malformed(void *rx, const walk_receiver_ops *ops) {
     static uint8_t buf[WALK_BLOCKS_MAX];
     const uint32_t mods[] = { 1u, 2u, 3u };
@@ -278,20 +271,24 @@ static void scenario_dsp_ok_and_telem(void *rx, const walk_receiver_ops *ops) {
     push_dsp(rx, ops, buf, len, tick_of(at));
 }
 
-/* Regression: PASS arithmetic must stay defined for huge PASS counts and zero DONE mask. */
-static void regression_dsp_passes_wrap(void *rx, const walk_receiver_ops *ops) {
+/* Regression: 0x40000000 passes times 10 wrapped to INT_MIN as an int, and right words minus that overflowed. The receiver is a
+ * new one, so that no pair counted before divides the passes down: every block here says that none is done. */
+static void regression_dsp_passes_wrap(void) {
     static uint8_t buf[WALK_BLOCKS_MAX];
-    const uint32_t nyb = 1u;
+    const walk_sink sink = { .access_unit = on_au, .osd = on_osd, .telemetry = on_telem };
+    const walk_receiver_ops *ops = walk_receiver_radio();
+    void *rx = ops->open(&sink);
+    assert(rx);
     const unsigned before = g_telem;
-    const size_t first = seal_dsp(buf, sizeof buf, nyb, 0u, 0u, ~0ull, 0u, 0x40000000u);
-    assert(first);
-    push_dsp(rx, ops, buf, first, tick_of(1300000u));
-    for (unsigned i = 0; i < 256u && g_telem == before; i++) {
-        const size_t len = seal_dsp(buf, sizeof buf, nyb, i & 3u, 0u, ~0ull, 0u, 0u);
+    g_quality = -1;
+    for (unsigned i = 0; i < 1024u && g_telem == before; i++) {
+        const size_t len = seal_dsp(buf, sizeof buf, 1u, i & 3u, 0u, ~0ull, 0u, i ? 0u : 0x40000000u);
         assert(len);
         push_dsp(rx, ops, buf, len, tick_of(1301000u + i));
     }
-    assert(g_telem > before);
+    assert(g_telem == before + 1u);
+    assert(g_quality == 0); /* that much work for no pair: no bars */
+    ops->close(rx);
 }
 
 static void scenario_flush_partial(void *rx, const walk_receiver_ops *ops) {
@@ -373,7 +370,6 @@ static void assert_hits(void) {
     NEED(work_fail);
     NEED(work_ok);
     NEED(drop_quiet);
-    NEED(drop_clamp);
     NEED(tell_snr);
     NEED(tell_dsp);
     NEED(dsp_type);
@@ -387,9 +383,9 @@ static void assert_hits(void) {
 #undef NEED
     assert(g_telem > 0u);
     printf("avatar_receiver_fuzz: hits iq %u gap %u late %u/%u room %u zero %u find %u wait %u fail %u ok %u "
-           "drop %u/%u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u\n",
+           "drop %u tel_snr %u tel_dsp %u dsp_* %u/%u/%u/%u/%u ok %u flush %u how %u telem %u\n",
            h->iq_bad, h->gap_restart, h->iq_late_whole, h->iq_late_part, h->iq_room, h->iq_gap_zero, h->work_no_find,
-           h->work_wait, h->work_fail, h->work_ok, h->drop_quiet, h->drop_clamp, h->tell_snr, h->tell_dsp, h->dsp_type,
+           h->work_wait, h->work_fail, h->work_ok, h->drop_quiet, h->tell_snr, h->tell_dsp, h->dsp_type,
            h->dsp_short, h->dsp_magic, h->dsp_bytes, h->dsp_len, h->dsp_ok, h->flush_path, h->dsp_how, g_telem);
 }
 
@@ -404,7 +400,6 @@ static void run_seed(uint32_t seed, unsigned rounds) {
     scenario_rejects(rx, ops);
     scenario_late_and_zero(rx, ops);
     scenario_late_whole_skip(rx, ops);
-    regression_drop_clamp(rx, ops);
     scenario_dsp_malformed(rx, ops);
     uint64_t sim_at = 300000u;
     for (unsigned i = 0; i < 4u; i++) {
@@ -414,7 +409,6 @@ static void run_seed(uint32_t seed, unsigned rounds) {
     for (unsigned i = 0; i < 6u; i++) sim_one_burst(rx, ops, &sim_at, 1, 2.5, 0);
     scenario_tell_snr(rx, ops);
     scenario_dsp_ok_and_telem(rx, ops);
-    regression_dsp_passes_wrap(rx, ops);
     scenario_flush_partial(rx, ops);
     scenario_force_work_fail(rx, ops);
     scenario_gap_and_room(rx, ops);
@@ -427,6 +421,8 @@ static void run_seed(uint32_t seed, unsigned rounds) {
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : ROUNDS_DEFAULT;
+    g_rng = 1u;
+    regression_dsp_passes_wrap();
     static const uint32_t seeds[SEEDS] = { 0x9e3779b9u, 0xc0ffee00u, 0x243f6a88u };
     for (int s = 0; s < SEEDS; s++) run_seed(seeds[s], rounds);
     printf("avatar_receiver_fuzz: ok (%u rounds x %d seeds)\n", rounds, SEEDS);

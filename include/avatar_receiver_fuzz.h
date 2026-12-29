@@ -19,7 +19,6 @@ typedef struct {
     unsigned work_fail;
     unsigned work_ok;
     unsigned drop_quiet;
-    unsigned drop_clamp;
     unsigned tell_snr;
     unsigned tell_dsp;
     unsigned dsp_type;
