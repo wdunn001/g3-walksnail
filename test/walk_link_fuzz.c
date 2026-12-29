@@ -366,7 +366,7 @@ static void mock_push(mock_port *m, const void *data, size_t n, int eof) {
     assert(m->n < 256u);
     const unsigned i = (m->first + m->n++) % 256u;
     m->q[i].len = n > sizeof m->q[i].data ? sizeof m->q[i].data : n;
-    memcpy(m->q[i].data, data, m->q[i].len);
+    if (m->q[i].len) memcpy(m->q[i].data, data, m->q[i].len); /* the end of the stream has no data */
     m->q[i].eof = eof;
     pthread_mutex_unlock(&m->lock);
 }
