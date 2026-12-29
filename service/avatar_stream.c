@@ -122,6 +122,13 @@ static void look(avatar_video *v) {
             AS_HIT(param_boundary);
             unit_out(v, v->nal);
         }
+        if (type == VPS && !v->picture && v->hurt) {
+            /* What is missing was before this key picture, and what is left of that is of no use */
+            memmove(v->buf, v->buf + v->nal, v->len - v->nal);
+            v->len -= v->nal, v->nal = 0;
+            v->hurt = v->sets = 0;
+            p = v->buf + v->head;
+        }
         if (type >= VPS && type <= PPS) {
             AS_HIT(param_set);
             v->sets |= 1 << (type - VPS);
@@ -414,10 +421,8 @@ static void run(avatar_stream *s) {
     while (ahead(s) >= 0 && (complete(&s->slot[s->next % AVATAR_SLOTS]) || ahead(s) >= s->wait || s->stuck > s->wait)) deliver(s);
 }
 
-void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint64_t good) {
-    s->blocks++;
-    if (words > 2 * AVATAR_PARTS_MAX) words = 2 * AVATAR_PARTS_MAX;
-    /* What the parts say of themselves: they must agree */
+/* What a block's parts say of it, on which they must agree. NULL: nothing */
+static const uint8_t *header(const uint8_t *data, int words, uint64_t good) {
     const uint8_t *head = NULL;
     int agree = 1;
     for (int k = 0; k < words / 2; k++) {
@@ -426,13 +431,24 @@ void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint6
         if (!head) head = p;
         else agree &= !memcmp(head, p, AVATAR_PART_HEAD);
     }
-    const uint32_t video = head ? be16(head + 1) : 0, user = head ? be32(head + 3) / 32u : 0;
-    if (!head || !agree || head[7] != 0x5a || user + video > (uint32_t)(words / 2 * AVATAR_PART_BYTES)) {
+    return head && agree && head[7] == 0x5a && be32(head + 3) / 32u + be16(head + 1) <= (uint32_t)(words / 2 * AVATAR_PART_BYTES) ? head : NULL;
+}
+
+static int most(int words) { return words > 2 * AVATAR_PARTS_MAX ? 2 * AVATAR_PARTS_MAX : words; }
+
+/* `again`: it has nothing in it and its number may be that of a block before it: it says that there was such a block, and not what was in it */
+static void take(avatar_stream *s, const uint8_t *data, int words, uint64_t good, int again) {
+    s->blocks++;
+    words = most(words);
+    const uint8_t *head = header(data, words, good);
+    if (!head) {
         AS_HIT(block_unread);
         s->unread++;
     }
+    else if (again && !s->running) s->repeats++;
     else {
         const uint8_t seq = head[0];
+        const uint32_t video = be16(head + 1), user = be32(head + 3) / 32u;
         int off = s->running ? (int8_t)(uint8_t)(seq - s->next) : 0;
         if (!s->running) s->running = 1, s->next = seq, s->newest = (uint8_t)(seq - 1);
         if (off < -16 || off >= AVATAR_SLOTS) {
@@ -447,11 +463,12 @@ void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint6
             s->next = seq, s->newest = (uint8_t)(seq - 1), off = 0;
         }
         s->strange = 0;
-        if (off < 0) {
+        if (off < 0 || (again && s->slot[seq % AVATAR_SLOTS].full)) {
             AS_HIT(repeat);
             s->repeats++;
-        }
-        else {
+        } else if (again) {
+            if ((int8_t)(uint8_t)(seq - s->newest) > 0) s->newest = seq;
+        } else {
             avatar_slot *b = &s->slot[seq % AVATAR_SLOTS];
             if (b->full && b->words_n == words && b->user == user && b->video == video) {
                 /* again: what was wrong may be right now */
@@ -470,6 +487,30 @@ void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint6
     s->stuck++;
     run(s);
     if (ahead(s) < 0) s->stuck = 0;
+}
+
+void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint64_t good) { take(s, data, words, good, 0); }
+
+void avatar_stream_burst(avatar_stream *s, const uint8_t *const data[4], const int words[4], const uint64_t good[4]) {
+    /* The first three blocks of a burst have different numbers, and the fourth may have the third's; in a burst that only fills the time all four have the last
+     * number of the burst before. Two numbers that differ show the one kind. Anything less may be the other. */
+    int number[4], fills = 1;
+    for (int k = 0; k < 4; k++) {
+        const uint8_t *head = header(data[k], most(words[k]), good[k]);
+        number[k] = head ? head[0] : -1;
+        for (int i = 0; i < k; i++) if (number[k] >= 0 && number[i] >= 0 && number[i] != number[k]) fills = 0;
+    }
+    for (int k = 0; k < 4; k++) {
+        const uint8_t *head = number[k] >= 0 ? header(data[k], most(words[k]), good[k]) : NULL;
+        take(s, data[k], words[k], good[k], fills && head && !be16(head + 1) && be32(head + 3) < 32u);
+    }
+}
+
+void avatar_stream_gap(avatar_stream *s) {
+    if (!s->running) return;
+    while (ahead(s) >= 0) deliver(s);
+    avatar_video_lost(&s->video);
+    s->running = s->strange = s->stuck = 0;
 }
 
 void avatar_stream_flush(avatar_stream *s) {

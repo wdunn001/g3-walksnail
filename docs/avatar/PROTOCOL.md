@@ -447,8 +447,12 @@ are extras, of which 5878 was tested by one user. 5660 and 5914 MHz exist. Modes
 4096 samples at 22.4 MS/s: one 1024-sample symbol sent four times without a prefix, so the spacing is 21.875 kHz. BPSK on k = -432..-1, 1..432.
 Its RMS equals that of the burst. The centre of the burst after it lies 21.875 kHz *below* the grid of the start signal. [O fastpkt.h, stream/tables] [R]
 
-Rule found for this document: with c = 0..863 counting ascending k, the bit is `A[1876 - c]`, inverted for k < 0. Bit 1 is -1. The
-last carrier, k = 432, has the opposite sign. [V: 863 of 864] The overall sign has no meaning for a receiver.
+Rule found for this document: with c = 0..863 counting ascending k, the bit is `A[1876 - c]`. Bit 1 is +1, bit 0 is -1. The
+last carrier, k = 432, has the opposite sign. The phase is that of the burst: carrier k of this grid turns with e^(j 2 pi (k + 1) 21875 t) in the burst's frame, with t = 0
+at the first sample of the start signal. [V: 864 of 864, in the five vectors from the reference's own generator, `ref_link` to `ref_video`; `test/sitl/vtx_test.py` repeats it]
+
+*Corrected 2026-12-28.* This section used to say that the bit is inverted for k < 0. The reference's signals do not have that. The receiver and our own test signals both followed the
+wrong rule, so tests with own signals could not show it. A receiver with the wrong rule still finds these bursts, but its impulse response has less than half of the power in the peak.
 
 The four equal parts give a simple detector: correlate the signal with itself 1024 samples later.
 

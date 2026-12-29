@@ -15,22 +15,24 @@ enum { PERIOD = 160452, FIRST = 30000 /* the start signal's place in a period */
 typedef struct { avatar_mod mod; uint8_t (*air)[8]; sim_burst b; } signal_t;
 static signal_t g_sig[2];
 static uint64_t g_begin, g_change; /* from that sample on the second one */
-static void make(signal_t *s, avatar_mod m, double snr, uint64_t seed) {
+static void make_off(signal_t *s, avatar_mod m, int ports, double snr, double carrier, double ppm, uint64_t seed) {
     static cpx *out[2];
     static avatar_ci16 *x[4];
     for (int q = 0; q < 2 && !out[q]; q++) out[q] = calloc(AVATAR_BURST, sizeof **out);
     for (int a = 0; a < 4 && !x[a]; a++) x[a] = calloc(PERIOD, sizeof **x);
     sim_rng rng = { seed, 0, 0 };
-    s->mod = s->b.mod = m, s->b.ports = 1;
+    s->mod = s->b.mod = m, s->b.ports = ports;
     sim_random(&s->b, &rng);
     sim_send(&s->b, &rng, out);
     sim_path way;
     sim_path_plain(&way, snr);
-    way.at = FIRST, way.carrier_hz = 1500;
-    sim_receive(&way, 1, out, &rng, 4, x, PERIOD);
+    way.at = FIRST, way.carrier_hz = carrier, way.ppm = ppm;
+    sim_receive(&way, ports, out, &rng, 4, x, PERIOD);
+    free(s->air);
     s->air = malloc(PERIOD * sizeof *s->air);
     for (int i = 0; i < PERIOD; i++) for (int a = 0; a < 4; a++) s->air[i][2 * a] = (uint8_t)(int8_t)(x[a][i].i >> 4), s->air[i][2 * a + 1] = (uint8_t)(int8_t)(x[a][i].q >> 4);
 }
+static void make(signal_t *s, avatar_mod m, double snr, uint64_t seed) { make_off(s, m, 1, snr, 1500, 0, seed); }
 static const signal_t *at_time(uint64_t s) { return &g_sig[g_change && s >= g_change]; }
 static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
     for (uint32_t i = 0; i < n; i++) memcpy(out[i], at_time(sample + i)->air[(sample + i - g_begin) % PERIOD], 8);
@@ -39,7 +41,7 @@ static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
 static walk_parser g_p;
 static walk_window g_w;
 static struct { uint32_t windows, blocks, right, wrong, words, flags, is, skipped, answers, only; int behind; } g;
-static uint32_t g_stop_when;
+static uint32_t g_stop_when, g_dsp_from; /* that window on, the link uses the DSP */
 static void order(uint32_t op, const walk_plan *p) {
     uint32_t m[4 + sizeof *p / 4u] = { FPVS_MAGIC, FPVS_CMD_STREAM, op, p ? (uint32_t)sizeof *p : 0u };
     if (p) memcpy(m + 4, p, sizeof *p);
@@ -76,6 +78,7 @@ static void host(const uint8_t *data, size_t n) {
         count();
         g_log[(g.windows - 1u) % 199u] = (char)('0' + (g_w.head.w[WALK_H_FORMAT] >> 16 & 3u));
         g.only += (g_w.head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY) != 0u;
+        if (g_dsp_from && g.windows == g_dsp_from) g_link->use_dsp = 1;
         if (g_link && walk_link_window(g_link, &g_w)) order(WALK_OP_PLAN, &g_link->track.plan);
         if (g_stop_when && g.windows == g_stop_when) order(WALK_OP_STOP, NULL);
     }
@@ -177,6 +180,31 @@ int main(void) {
         before = g.right;
     }
 
+    /* a clock 40 ppm off, 64QAM from two ports: what one burst tells of the clock is good for the next, or the first block of each has no use of it */
+    make_off(&g_sig[0], AVATAR_QAM64, 2, 28, 1500, 40, 3);
+    fresh();
+    model_stage(0);
+    walk_plan two = plan;
+    two.pick = 2u | (both | WALK_DSP_TWO) << 8;
+    order(WALK_OP_START, &two);
+    sim_run(20u * PERIOD);
+    say("two ports, clock 40 ppm off");
+    assert(g.is == WALK_DSP_IS_ON && g.windows + 1u >= usual && g.right >= g.words * 95u / 100u);
+
+    /* a carrier further off than the start signal's three responses reach: the C receiver finds it to 76 kHz */
+    for (int k = -70; k <= 70; k += 35) {
+        char name[40];
+        make_off(&g_sig[0], AVATAR_QAM64, 1, 27, 1e3 * k, 0, 3);
+        fresh();
+        model_stage(0);
+        order(WALK_OP_START, &plan);
+        sim_run(20u * PERIOD);
+        snprintf(name, sizeof name, "carrier %d kHz off", k);
+        say(name);
+        assert(g.is == WALK_DSP_IS_ON && g.right == g.windows * 192u); /* the first burst too: it may begin a key picture */
+    }
+    make(&g_sig[0], AVATAR_QAM64, 27, 3);
+
     /* STOP while a job runs, and START again: what the old job leaves is nobody's */
     fresh();
     model_stage(0);
@@ -215,6 +243,20 @@ int main(void) {
     assert(a && b && a - g_log <= 10 && b > a && b[-1] == '0' && strchr(b, '0') && !strchr(b, '3'));
     assert(strspn(a, "3") >= 15u + WALK_DSP_PATIENCE && strspn(b, "1") >= 25u && strspn(strchr(b, '0'), "0") >= 10u && !strpbrk(strchr(b, '0'), "13"));
     assert(g.is == WALK_DSP_IS_DEAD && link.bursts + 12u > g.windows && g_dsp.boots == 1u);
+    walk_link_close(&link);
+
+    /* the DSP takes over, and gives back, long after the last window was moved: the place that the plan names is then over for more than half of the timer's 1024 ms,
+     * and must not be taken for one that is still to come */
+    fresh();
+    model_stage(0);
+    g_dsp_from = 90u;
+    g_dsp.die_at = g_begin + 180u * PERIOD + 70000u;
+    assert(walk_link_open(&link, WALK_F_PAIR8, 0u, walk_receiver_radio(), &sink) == 0);
+    g_link = &link;
+    order(WALK_OP_START, &link.track.plan);
+    sim_run(260u * PERIOD);
+    say("the link, later");
+    assert(g.only >= 80u && g.is == WALK_DSP_IS_DEAD && g.windows >= 250u);
     walk_link_close(&link);
     free(g_w.data);
     printf("walk_dsp_test: OK\n");

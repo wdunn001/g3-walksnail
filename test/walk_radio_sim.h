@@ -46,6 +46,8 @@ struct s2_dwc3_dev {
 typedef void (*sim_air)(uint64_t sample, uint32_t n, uint8_t (*out)[8]); /* 8 bytes a sample, as the ring has them */
 typedef void (*sim_host)(const uint8_t *data, size_t n);                 /* a USB transfer has ended at the host */
 
+static void (*g_sim_l1c)(void); /* the L1C program itself, a pass of its loop (sitl/sitl_l1c.c). NULL: a radio that is tuned from the beginning */
+
 static struct {
     uint64_t now;          /* samples since the timer was 0 */
     uint64_t written;
@@ -110,6 +112,7 @@ static void sim_advance(uint32_t samples) {
         }
         if (g_sim.tx.len % 1024u) sim_deliver(g_sim.fill, 0);
     }
+    if (g_sim_l1c) g_sim_l1c();
     if (g_sim.wake && g_sim.now >= g_sim.wake_at) {
         void (*const f)(void) = g_sim.wake;
         g_sim.wake = NULL;
@@ -179,6 +182,7 @@ static uint32_t s2_dwc3_poll(struct s2_dwc3_dev *d) {
         d->ep1_out_busy = 0u;
         d->ep1_out_done = 1u;
     }
+    if (g_sim_l1c) return 0u;
     volatile uint32_t *mb = (volatile uint32_t *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
     if (mb[4] != mb[9]) { /* the L1C's answer */
         g_sim.tuned[0] = mb[6], g_sim.tuned[1] = mb[7], g_sim.tuned[2] = mb[8];
@@ -206,7 +210,7 @@ static void sim_init(uint64_t now, uint32_t place, sim_air air, sim_host host) {
         sim_map(0x50000000u, 0x100000u);
         sim_map(0x52000000u, 0x200000u);
         sim_map(0x61100000u, 0x100000u);
-        sim_map(0x71200000u, 0x10000u);
+        if (!g_sim_l1c) sim_map(0x71200000u, 0x10000u);
         sim_map(0x73000000u, 0x400000u);
         sim_map(0x72000000u, 0x80000u);
         sim_map(0x40004000u, 0x1000u);
@@ -222,6 +226,8 @@ static void sim_init(uint64_t now, uint32_t place, sim_air air, sim_host host) {
     g_sim.usb_start = 100u;
     memset(&g_usb, 0, sizeof g_usb);
     memset(&g_st, 0, sizeof g_st);
+    g_sim.end = UINT64_MAX;
+    if (g_sim_l1c) return;
     volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
     memset((void *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL, 0, sizeof *mb);
     mb->magic = FPVOS_L1C_MAGIC;
@@ -231,7 +237,6 @@ static void sim_init(uint64_t now, uint32_t place, sim_air air, sim_host host) {
     mb->ring_len = 716800u;
     mb->ant_mask = 0x0fu;
     mb->center_khz = 5805000u;
-    g_sim.end = UINT64_MAX;
 }
 
 /* Runs the firmware's main(), from its beginning, for so many samples */

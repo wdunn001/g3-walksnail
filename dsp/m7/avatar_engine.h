@@ -72,6 +72,11 @@ typedef struct {
     uint32_t     slot;           /* where the next block goes */
     uint32_t     out[AD_SLOTS], outs, outs_first;   /* blocks that are ready to be sent, by slot */
     uint32_t     bursts, lost, dropped;             /* since it began: pairs without a turn */
+    /* what a burst tells the next one */
+    int32_t      rate;           /* the clock's, as avatar_lead has it, from the last burst with a right word */
+    int32_t      carrier;        /* where the start signal is looked for, in steps of 21.875 kHz: it is found one step to either side */
+    uint32_t     right;          /* this burst had a right word */
+    uint32_t     looked;         /* in this burst it was looked for at so many places before this one */
 } engine;
 
 static inline uint32_t engine_slot_at(uint32_t slot) {
@@ -257,8 +262,15 @@ static inline void eng_clear(void *to, uint32_t bytes) {
 }
 static inline void engine_init(engine *e) { eng_clear(e, sizeof *e); }
 
+static inline void eng_learn(engine *e) {
+    if (e->right) e->rate = e->l.rate;
+    e->right = e->looked = 0u;
+}
+
 /* A new burst; the one before is over */
 static inline void engine_begin(engine *e, const engine_burst *b) {
+    eng_learn(e);
+    if (b->dsp != e->b.dsp) e->rate = 0;
     e->b = *b;
     eng_clear(&e->l, sizeof e->l);
     e->l.ports = b->dsp & WALK_DSP_TWO ? 2 : 1;
@@ -294,6 +306,7 @@ static inline void eng_seek(engine *e) {
         return;
     }
     lead_level(&e->l, x);
+    e->l.lock_step += e->carrier * (1 << 22);
     e->l.at += FROM;
     eng_sizes(e);
     ENG_PUT(AD_JOB_MOD, eng_mod(e));
@@ -313,10 +326,22 @@ static inline void eng_lock(engine *e) {
     const int no = lead_lock(&e->l, c);
     e->cycles += ENG_CYCLES() - c0;
     if (no) {
+        /* 3 steps higher, 3 lower, and where it began: to 4 steps and a half in all, from samples that the ring still has */
+        e->carrier = e->carrier > 0 ? -3 : e->carrier < 0 ? 0 : 3;
+        if (++e->looked < 3u && !eng_gone(e, lead_sum_window(&e->l, 0))) {
+            avatar_turns t;
+            e->l.lock_step = ((int32_t)e->l.lag >> 10) + e->carrier * (1 << 22);
+            lead_sum_turns(&e->l, 0, &t);
+            eng_window(e, lead_sum_window(&e->l, 0), &t);
+            e->state = ENG_START;
+            eng_go(e, AD_OP_START);
+            return;
+        }
         e->lost++;
         e->state = ENG_OVER;
         return;
     }
+    e->l.rate = e->rate;
     e->state = ENG_ROWS;
     eng_plan_row(e);
 }
@@ -373,6 +398,7 @@ static inline void eng_collect(engine *e) {
         const uint32_t fails = ENG_GET(AD_FAILS), p = (uint32_t)e->pair, q = p + (uint32_t)e->pairs;
         if (!(fails & 0xffffu)) e->good[0] |= 1u << p;
         if (!(fails >> 16)) e->good[q / 32u] |= 1u << q % 32u;
+        e->right |= !(fails & 0xffffu) || !(fails >> 16);
         e->done |= 1u << p;
         e->passes += ENG_GET(AD_TRIES);
         e->pair++;

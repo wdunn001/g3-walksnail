@@ -188,9 +188,12 @@ the next burst begins 1.84 ms after it.
 | 64QAM, one port, 22 dB, a DSP 1.6 times slower still | 81 % | 1.5 ms | 70 and 72 of 192 |
 | QPSK, 9 dB, a DSP 3 times slower still | 81 % | 1.5 ms | 6 of 64 |
 
-So by these numbers QPSK and 16QAM fit with room, and 64QAM fits if words need few passes. In the bold row the follower has not yet found the sender's clock in the first block, whose words then need
-4 passes, and there is no time for that. Two ways out, neither of them written: begin with the clock that the measured carrier implies, if the transmitter derives both from one crystal; or let the last
-block's pairs run on into the next burst, before its first block's soft values: 1.1 ms with one port, 2 ms with two.
+So by these numbers QPSK and 16QAM fit with room, and 64QAM fits if words need few passes. The bold row is a first burst: the
+follower has not yet found the sender's clock in the first block, whose words then need 4 passes, and there is no time for that. **The next bursts begin with the clock of the last one that had a
+right word** (`eng_learn()`), so this happens once. In `walk_dsp_test`, 16 bursts at 40 ppm had 1447 of 3072 words without it and 2972 with it. What stays short of time is in `docs/sitl.md`.
+
+**The carrier.** `RESPOND` sees 33 kHz to either side. If the start signal is not there, the AP runs `START` and `RESPOND` again on the same burst, 3 steps higher and then 3 lower, and stays where it was found.
+So it finds what the C receiver finds, to 76 kHz, and loses no burst by it.
 
 ## Checks of the image
 

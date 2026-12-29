@@ -23,6 +23,7 @@ enum {
     AVATAR_PARTS_MAX = 24, AVATAR_PAYLOAD_MAX = AVATAR_PARTS_MAX * AVATAR_PART_BYTES,
     AVATAR_SLOTS = 64,                /* blocks held at most: a power of 2 */
     AVATAR_WAIT = 12,                 /* blocks to wait for one that is missing: three bursts */
+    AVATAR_GAP = 30,                  /* bursts: 120 blocks of the 256 that have different numbers */
     AVATAR_MSP_MAX = 4096
 };
 
@@ -96,6 +97,10 @@ int  avatar_stream_init(avatar_stream *s, const walk_sink *sink); /* -1: no memo
 void avatar_stream_free(avatar_stream *s);
 /* A block's code words, 144 bytes each; bit w of `good`: word w is right. To be called for blocks nothing of which could be read, too. */
 void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint64_t good);
+/* The four blocks of a burst, in its order. Better than one by one: whether an empty block is new or only fills a place shows by its neighbours */
+void avatar_stream_burst(avatar_stream *s, const uint8_t *const data[4], const int words[4], const uint64_t good[4]);
+/* No burst was read for so long that blocks' numbers may have begun again (AVATAR_GAP): the next one counts as the first */
+void avatar_stream_gap(avatar_stream *s);
 void avatar_stream_flush(avatar_stream *s);
 
 #ifdef __cplusplus

@@ -29,6 +29,7 @@ const avatar_receiver_fuzz_hit *avatar_receiver_fuzz_hits(void) { return &g_rx_f
 enum {
     ROOM = 3 * AVATAR_BURST,          /* samples kept of each antenna */
     AFTER = 256,                      /* and wanted behind a burst */
+    PERIOD = 160452,                  /* from burst to burst */
     TICKS = 192, PER = 35             /* 192 ticks of the 122.88 MHz timer are 35 samples */
 };
 
@@ -40,17 +41,24 @@ typedef struct {
     avatar_ci16   *x[AVATAR_ANTS];
     int            heard;             /* antennas, a mask */
     int            begun;
+    int            ticks;             /* `tick` counts */
     int64_t        tick;              /* the timer as last seen, without its wrapping */
     int64_t        base;              /* the number of x's first sample, counted from the timer's 0 */
     int            end[AVATAR_ANTS];  /* samples there */
     int            from;              /* looked through up to here */
+    int64_t        seen;              /* when the last burst came of which something was right, counted as `base` */
     /* a second's */
     uint64_t       samples;
     uint32_t       bytes, bursts;
     int            snr_db;
     uint32_t       how;               /* the last signal with right words, as WALK_DSP_* */
     uint32_t       dsp_words, dsp_right, dsp_pairs, dsp_passes; /* a second's, of the DSP */
-    uint8_t        data[AVATAR_BLOCK_BYTES_MAX];
+    uint32_t       dsp_seq;           /* the DSP's burst that is being put together: its window, */
+    int            dsp_there;         /* its blocks, a mask, */
+    int            dsp_width;         /* and a block's words */
+    int64_t        dsp_at;            /* its start signal, counted as `base` */
+    uint64_t       dsp_good[AVATAR_BLOCKS];
+    uint8_t        data[AVATAR_BLOCKS][AVATAR_BLOCK_BYTES_MAX];
 } radio_rx;
 
 static void restart(radio_rx *rx) {
@@ -107,6 +115,35 @@ static void tell(radio_rx *rx) {
     rx->dsp_words = rx->dsp_right = rx->dsp_pairs = rx->dsp_passes = 0;
 }
 
+/* A burst's four blocks, by whomever they were corrected. `at`: its start signal */
+static void burst(radio_rx *rx, const uint8_t *const data[AVATAR_BLOCKS], const int words[AVATAR_BLOCKS], const uint64_t good[AVATAR_BLOCKS], int64_t at) {
+    if (good[0] | good[1] | good[2] | good[3]) {
+        if (at - rx->seen > (int64_t)AVATAR_GAP * PERIOD || at < rx->seen) avatar_stream_gap(&rx->stream);
+        rx->seen = at;
+        rx->bursts++;
+    }
+    avatar_stream_burst(&rx->stream, data, words, good);
+}
+
+static void dsp_over(radio_rx *rx) {
+    const uint8_t *data[AVATAR_BLOCKS];
+    int words[AVATAR_BLOCKS];
+    if (!rx->dsp_there) return;
+    for (int k = 0; k < AVATAR_BLOCKS; k++) {
+        data[k] = rx->data[k], words[k] = rx->dsp_width;
+        if (!(rx->dsp_there >> k & 1)) rx->dsp_good[k] = 0;
+    }
+    rx->dsp_there = 0;
+    burst(rx, data, words, rx->dsp_good, rx->dsp_at);
+}
+
+/* The number of the sample at this time */
+static int64_t place(radio_rx *rx, uint32_t tick) {
+    if (!rx->ticks) rx->ticks = 1, rx->tick = tick;
+    else rx->tick += (int32_t)(tick - (uint32_t)rx->tick);
+    return (rx->tick * PER + TICKS / 2) / TICKS;
+}
+
 static void drop(radio_rx *rx, int n) {
     for (int a = 0; a < AVATAR_ANTS; a++) {
         const int left = rx->end[a] > n ? rx->end[a] - n : 0;
@@ -129,6 +166,7 @@ static void work(radio_rx *rx, int last) {
     }
     if (!ants) return;
     rx->cfg = avatar_config_usual(ants);
+    rx->cfg.whole = 3; /* carriers up to 76 kHz off, 13 ppm. The usual 33 kHz are too few for two devices with crystals of their own */
     for (;;) {
         avatar_found f;
         /* the search sees a start signal's best place only with some of what follows it */
@@ -151,8 +189,11 @@ static void work(radio_rx *rx, int last) {
             continue;
         }
         RX_HIT(work_ok);
-        for (int k = 0; k < AVATAR_BLOCKS; k++) avatar_stream_block(&rx->stream, rx->burst->block[k].data, rx->burst->block[k].words, rx->burst->block[k].good);
-        rx->bursts += good > 0;
+        const uint8_t *data[AVATAR_BLOCKS];
+        int words[AVATAR_BLOCKS];
+        uint64_t right[AVATAR_BLOCKS];
+        for (int k = 0; k < AVATAR_BLOCKS; k++) data[k] = rx->burst->block[k].data, words[k] = rx->burst->block[k].words, right[k] = rx->burst->block[k].good;
+        burst(rx, data, words, right, rx->base + f.at);
         for (int k = 0; k < AVATAR_BLOCKS; k++) {
             const avatar_block *o = &rx->burst->block[k];
             if (!o->good) continue;
@@ -177,9 +218,8 @@ static int radio_iq(void *ctx, const walk_iq *iq) {
     const int a = iq->antenna;
     int *end = &rx->end[a];
     /* its place by the timer: the antennas' blocks may come in any order, and some not at all */
-    if (!rx->begun) rx->tick = iq->tick;
-    else rx->tick += (int32_t)(iq->tick - (uint32_t)rx->tick);
-    int64_t to = (rx->tick * PER + TICKS / 2) / TICKS;
+    int64_t to = place(rx, iq->tick);
+    dsp_over(rx);
     if (rx->begun && (to < rx->base - ROOM || to > rx->base + 2 * ROOM)) {
         RX_HIT(gap_restart);
         work(rx, 1); /* a long gap */
@@ -250,13 +290,19 @@ static int radio_dsp(void *ctx, const walk_dsp_result *r) {
         return -1;
     }
     const int pairs = (int)(bytes / AVATAR_DSP_PAIR);
-    const uint64_t good = avatar_dsp_block(r->data, pairs, b.w[WALK_B_GOOD] | (uint64_t)b.w[WALK_B_GOOD_2] << 32, rx->data);
+    const int k = (int)(b.w[WALK_B_WHAT] & 0xffu);
+    if (k >= AVATAR_BLOCKS) return -1;
+    if (rx->dsp_there && (b.w[WALK_B_SEQ] != rx->dsp_seq || rx->dsp_there >> k)) dsp_over(rx);
+    rx->dsp_seq = b.w[WALK_B_SEQ], rx->dsp_width = 2 * pairs;
+    rx->dsp_at = place(rx, r->tick) + (int32_t)b.w[WALK_B_START];
+    const uint64_t good = avatar_dsp_block(r->data, pairs, b.w[WALK_B_GOOD] | (uint64_t)b.w[WALK_B_GOOD_2] << 32, rx->data[k]);
+    rx->dsp_good[k] = good;
     /* samples of before, if some come again, are not to be put behind these */
     if (rx->begun) restart(rx);
-    avatar_stream_block(&rx->stream, rx->data, 2 * pairs, good);
+    rx->dsp_there |= 1 << k;
+    if (k == AVATAR_BLOCKS - 1) dsp_over(rx);
     rx->dsp_words += (uint32_t)(2 * pairs), rx->dsp_right += (uint32_t)__builtin_popcountll(good);
     rx->dsp_pairs += (uint32_t)__builtin_popcount(b.w[WALK_B_DONE]), rx->dsp_passes += b.w[WALK_B_PASSES];
-    rx->bursts += good != 0;
     rx->samples += WALK_PERIOD_256 / 256 / AVATAR_BLOCKS;
     RX_HIT(dsp_ok);
     tell(rx);
@@ -274,6 +320,7 @@ static void radio_flush(void *ctx) {
     RX_HIT(flush_path);
     work(rx, 1);
     restart(rx);
+    dsp_over(rx);
     avatar_stream_flush(&rx->stream);
 }
 

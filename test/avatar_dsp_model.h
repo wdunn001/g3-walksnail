@@ -23,6 +23,7 @@ static struct {
     uint32_t op, jobs[16];
     uint64_t die_at;           /* from then on no job ends */
     double   slow;             /* times slower */
+    double (*job)(uint32_t);   /* does a job in place of model_job(), with its results in `out` and what follows: the real program (sitl/sitl_dsp.py) */
     avatar_burst b;
     avatar_ci16 sum[1024];
     int      rows, next;       /* the row and the channel that come next */
@@ -171,7 +172,7 @@ static void model_look(void) {
     if (!g_dsp.done && dm(AD_MB_OP)) {
         g_dsp.op = dm(AD_MB_OP);
         g_dsp.jobs[g_dsp.op & 15u]++;
-        g_dsp.done = g_sim.now + 1u + (uint64_t)(model_job(g_dsp.op) * g_dsp.slow);
+        g_dsp.done = g_sim.now + 1u + (uint64_t)((g_dsp.job ? g_dsp.job(g_dsp.op) : model_job(g_dsp.op)) * g_dsp.slow);
     }
 }
 

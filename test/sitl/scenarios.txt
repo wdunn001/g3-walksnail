@@ -1,0 +1,101 @@
+# name | options (sitl.h; SECONDS:name=value during the run) | what must hold, beside what always must (run.py)
+# share: whole pictures out of those made from the first one that came to the end; gap: longest time between two whole pictures, s; first: the first one after the camera's, s
+# identical: from the first picture on the output is the source, byte for byte
+
+# ---- every way of sending, near and still ----
+clean-bpsk           | mod=bpsk                                          | identical first<0.1
+clean-qpsk           |                                                   | identical first<0.1
+clean-16qam          | mod=16qam                                         | identical first<0.1
+clean-64qam          | mod=64qam snr=30                                  | identical first<0.1
+two-ports-one-on     | mod=16qam ports=2                                 | identical first<0.1
+two-ports-both       | mod=16qam ports=2 both=1                          | identical first<0.1
+two-ports-both-64    | mod=64qam ports=2 both=1 snr=30                   | identical first<0.1
+third-block-again    | mod=16qam copy3=1                                 | identical first<0.1
+fps-100              | fps=100 mod=16qam                                 | identical first<0.1
+
+# ---- formats of the link ----
+one-antenna          | format=one8                                       | identical first<0.1
+four-antennas        | format=quad8 mod=64qam                            | identical first<0.1
+sixteen-bits         | format=one16 mod=64qam                            | identical first<0.1
+other-pair           | pick=1 ant0=-60 ant1=-60                          | identical first<0.1
+
+# ---- weak ----
+snr-6-qpsk           | snr=6                                             | share>0.98
+snr-3-qpsk           | snr=3                                             | share>0.9
+snr-3-qpsk-quad      | snr=3 format=quad8                                | share>0.98
+snr-11-16qam         | snr=11 mod=16qam                                  | share>0.98
+snr-16-64qam         | snr=16 mod=64qam                                  | share>0.98
+snr-0-nothing-false  | snr=0                                             |
+snr--6-nothing-false | snr=-6                                            |
+silence              | snr=-60                                           | pictures==0 locks==0
+quiet-receiver       | snr=8 floor=20                                    | share>0.95
+noisy-receiver       | snr=8 floor=42                                    | share>0.98
+near                 | snr=62                                            | identical first<0.1
+very-near            | snr=75 mod=64qam                                  | share>0.95
+
+# ---- carrier and clocks ----
+carrier-20k          | cfo=20000 mod=16qam                               | identical first<0.1
+carrier--60k         | cfo=-60000                                        | identical first<0.1
+clocks-40ppm         | ppm=40 pace=40 mod=64qam snr=28                   | identical first<0.1
+clocks--40ppm        | ppm=-40 pace=-40 mod=16qam                        | identical first<0.1
+clocks-20ppm-64-two  | ppm=20 pace=20 mod=64qam ports=2 both=1 format=one8 snr=28 | identical first<0.1
+clocks-20ppm-64-one  | ppm=20 pace=20 mod=64qam format=one8 snr=28       | identical first<0.1
+pace-100ppm          | pace=100                                          | identical first<0.1
+jitter               | jitter_us=5                                       | identical first<0.1
+phase-noise          | phase_noise=0.05 mod=16qam                        | identical first<0.1
+
+# ---- paths and motion ----
+echo                 | echo=0.7 echo_at=60 mod=16qam                     | share>0.98
+echo-late            | echo=0.5 echo_at=130 mod=16qam                    | share>0.98
+moving-200           | echo=0.5 doppler=100 mod=64qam snr=28             | share>0.98
+moving-1000          | echo=0.5 doppler=500 mod=16qam snr=25             | share>0.98
+fading-slow          | fade_hz=5 rice=3 snr=20                           | share>0.9
+fading-fast          | fade_hz=300 rice=0 echo=0.5 snr=22                | share>0.9
+fading-hard          | fade_hz=60 snr=15 format=quad8                    | share>0.5
+one-antenna-dead     | ant1=-40 snr=12                                   | share>0.98
+
+# ---- the front end ----
+dc                   | dc=10 snr=20                                      | share>0.98
+clipping             | gain=45 snr=38                                    | share>0.9
+gain-fixed           | gain=20 snr=40 mod=16qam                          | identical first<0.1
+level-jumps          | 1:snr=55 1.6:snr=15 2.2:snr=60                    | share>0.8 gap<1.2
+
+# ---- strangers ----
+beacon-near          | beacon=20                                         | share>0.98
+beacon-very-near     | beacon=45 snr=20                                  | share>0.98
+carrier-beside       | cw=-10 cw_khz=3100 snr=20                         | share>0.98
+wifi                 | wifi=0 wifi_duty=0.05 snr=20                      |
+wifi-loud            | wifi=20 wifi_duty=0.1 snr=20                      |
+other-vtx-weak       | other=-15 snr=20                                  | share>0.9
+other-vtx-alike      | other=-3 snr=25                                   |
+other-vtx-louder     | other=6 snr=20                                    |
+
+# ---- losses ----
+bursts-lost-2        | lose=0.02 mod=16qam                               | share>0.6
+bursts-lost-20       | lose=0.2 mod=16qam                                |
+calls-missed         | deaf=0.1 mod=16qam                                | identical first<0.2
+calls-missed-half    | deaf=0.5 mod=16qam                                | identical first<0.5
+missed-and-lost      | deaf=0.1 lose=0.03 mod=16qam                      | share>0.4
+usb-lost             | usb_lose=0.001 mod=16qam                          | share>0.3
+usb-slow             | usb=100 format=quad8                              |
+host-slow            | host_ms=9 mod=16qam                               |
+host-late            | host_ms=6.5 mod=16qam                             | identical first<0.2
+
+# ---- signal gone and back ----
+gone-20ms            | 1:snr=-30 1.02:snr=25                             | gap<1.3
+gone-100ms           | 1:snr=-30 1.1:snr=25                              | gap<1.4
+gone-450ms           | bursts=560 1:snr=-30 1.45:snr=25                  | gap<1.8
+gone-460ms           | bursts=560 1:snr=-30 1.457:snr=25                 | gap<1.8
+gone-470ms           | bursts=560 1:snr=-30 1.464:snr=25                 | gap<1.8
+gone-1s              | bursts=700 1:snr=-30 2:snr=25                     | gap<2.4
+vtx-off-on           | bursts=1000 1:lose=1 4:lose=0 4:pace=-30          | gap<4.4
+goggles-silent       | bursts=1200 1:calls=0 5:calls=1                   | gap<6
+gone-often           | bursts=1400 1:snr=-30 1.3:snr=25 3:snr=-30 3.3:snr=25 5:snr=-30 5.05:snr=25 7:snr=-30 8.5:snr=25 | gap<2.9
+
+# ---- rate and channel ----
+rates                | bursts=1100 snr=30 1:mod=16qam 2:mod=64qam 3:mod=qpsk 4:mod=bpsk 5:mod=64qam 6:mod=16qam 7:mod=qpsk | identical first<0.1
+rates-weak           | bursts=700 snr=10 1.5:mod=64qam 3:mod=qpsk        | gap<3
+layout-changes       | bursts=700 snr=30 mod=16qam 1.5:ports=2 1.5:both=1 3:ports=1 | gap<1.3
+wrong-channel        | rx_khz=5839000                                    | pictures==0 locks==0
+channel-change       | bursts=700 1.5:vtx_khz=5735000 2:rx_khz=5735000   | gap<2
+channel-tour         | bursts=1200 1.5:vtx_khz=5735000 1.55:rx_khz=5735000 4:rx_khz=5770000 4.5:vtx_khz=5770000 6:vtx_khz=5839000 6:rx_khz=5839000 | gap<2.5

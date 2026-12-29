@@ -154,8 +154,8 @@ void sim_send(const sim_burst *b, sim_rng *header, cpx *out[2]) {
         /* (14) */
         memset(x, 0, 1024 * sizeof *x);
         for (int c = 0; c < 864; c++) {
-            const int k = c < 432 ? c - 432 : c - 431, one = f->a[1876 - c] ^ (k < 0) ^ (k == 432);
-            x[mod(k + 1, 1024)] = one ? -1 : 1;
+            const int k = c < 432 ? c - 432 : c - 431, one = f->a[1876 - c] ^ (k == 432);
+            x[mod(k + 1, 1024)] = one ? 1 : -1;
         }
         sim_fft(x, 1024, 1);
         for (int i = 0; i < 4096; i++) out[port][i] = x[i % 1024] / sqrt(864);
@@ -364,8 +364,8 @@ int sim_float_receive(const sim_float *how, const sim_path *truth, const sim_bur
             sim_fft(v, 1024, 0);
             cpx g[1024] = { 0 };
             for (int c = 0; c < 864; c++) {
-                const int k = c < 432 ? c - 432 : c - 431, one = f->a[1876 - c] ^ (k < 0) ^ (k == 432);
-                g[mod(k, 1024)] = v[mod(k + 1, 1024)] * (one ? -1 : 1);
+                const int k = c < 432 ? c - 432 : c - 431, one = f->a[1876 - c] ^ (k == 432);
+                g[mod(k, 1024)] = v[mod(k + 1, 1024)] * (one ? 1 : -1);
             }
             sim_fft(g, 1024, 1);
             for (int k = 0; k < 1024; k++) power[k] += creal(g[k] * conj(g[k]));

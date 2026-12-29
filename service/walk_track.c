@@ -52,6 +52,12 @@ static void follow(walk_track *t) {
     t->plan.period_256 = (uint32_t)t->period % 256u;
 }
 
+void walk_track_pick(walk_track *t, uint32_t pick) {
+    t->plan.pick = pick;
+    if (t->known) follow(t);
+    else t->plan.id++; /* it searches, from now on */
+}
+
 int walk_track_window(walk_track *t, uint32_t window_at, uint32_t samples, int start) {
     (void)samples;
     if (start < 0) {

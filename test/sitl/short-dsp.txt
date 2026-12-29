@@ -1,0 +1,6 @@
+# As short.txt, with the model of the radio's DSP (test/avatar_dsp_model.h) behind the AP's firmware. It takes over after some windows
+dsp-qpsk             | dsp=1 bursts=150                                                             | identical first<0.1
+dsp-64qam            | dsp=1 bursts=150 mod=64qam ports=2 both=1 snr=28 ppm=20 pace=20 format=one8  | identical first<0.1
+dsp-carrier          | dsp=1 bursts=150 cfo=60000 mod=16qam format=one8                             | identical first<0.1
+dsp-missed           | dsp=1 bursts=300 deaf=0.5 mod=16qam                                          | identical
+dsp-gone             | dsp=1 bursts=300 1:snr=-30 1.1:snr=25                                        | gap<1.4 silence<0.1

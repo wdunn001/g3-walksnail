@@ -1,0 +1,6 @@
+# A few runs for test/host-tests.sh, as scenarios.txt
+short-qpsk           | bursts=150                                        | identical first<0.1
+short-64qam          | bursts=150 mod=64qam ports=2 both=1 snr=30        | identical first<0.1
+short-carrier        | bursts=150 cfo=60000 mod=16qam format=one8        | identical first<0.1
+short-missed         | bursts=200 deaf=0.1 mod=16qam                     | identical first<0.2
+short-gone           | bursts=300 1:snr=-30 1.1:snr=25                   | gap<1.4 silence<0.1

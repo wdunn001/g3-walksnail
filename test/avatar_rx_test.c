@@ -80,6 +80,17 @@ static void test_clean(void) {
     }
 }
 
+/* The start signal is what the receiver takes it for (14): then all of a single path's energy, but for the band's edges, is in one place. With one half of the
+ * carriers turned over, the burst is found all the same, but the peak loses 4 dB and has slopes on both sides */
+static void test_start_signs(void) {
+    const avatar_config cfg = avatar_config_usual(1);
+    sim_path p;
+    sim_path_plain(&p, 30);
+    assert(!once("start signal", AVATAR_QPSK, 1, &p, &cfg));
+    printf("  peak %.0f times the mean\n", (double)g_b.lock.peak / g_b.lock.mean);
+    assert(g_b.lock.peak > 600.0 * g_b.lock.mean);
+}
+
 /* A sender with the two-port layout that has one of the ports off (4.4) */
 static void test_port_off(void) {
     const avatar_config cfg = avatar_config_usual(1);
@@ -231,6 +242,7 @@ int main(void) {
     for (int q = 0; q < 2; q++) g_out[q] = calloc(AVATAR_BURST, sizeof **g_out);
     test_arithmetic();
     test_clean();
+    test_start_signs();
     test_port_off();
     test_troubles();
     test_antennas();

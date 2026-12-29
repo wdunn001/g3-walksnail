@@ -176,8 +176,8 @@ def parse_block(b):
 
 
 def start_signal():
-    k = np.r_[-432:0, 1:433]; b = A[1876 - np.arange(864)] ^ (k < 0); b[-1] ^= 1          # section 14
-    X = np.zeros(1024, complex); X[k % 1024] = 1 - 2. * b
+    k = np.r_[-432:0, 1:433]; b = A[1876 - np.arange(864)].copy(); b[-1] ^= 1          # section 14
+    X = np.zeros(1024, complex); X[k % 1024] = 2. * b - 1
     x = np.fft.ifft(X); return np.tile(x / np.sqrt(np.mean(abs(x) ** 2)), 4)
 
 
