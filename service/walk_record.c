@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 #include "walk_record.h"
+#include "walk_record_fuzz.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +20,16 @@
 
 #define FLUSH_BYTES (8u << 20) /* the kernel is to begin writing early, not all at once when its memory is full */
 #define DEAF_MS     3000
+
+#ifdef WALK_RECORD_FUZZ_COUNTERS
+walk_record_fuzz_hit g_walk_record_fuzz_hit;
+
+void walk_record_fuzz_hit_reset(void) { memset(&g_walk_record_fuzz_hit, 0, sizeof g_walk_record_fuzz_hit); }
+const walk_record_fuzz_hit *walk_record_fuzz_hits(void) { return &g_walk_record_fuzz_hit; }
+#define RHIT(F) (g_walk_record_fuzz_hit.F++)
+#else
+#define RHIT(F) ((void)0)
+#endif
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -116,20 +127,53 @@ int walk_record(const walk_port *port, const walk_record_how *how, FILE *to, FIL
 }
 
 int walk_file_head(FILE *f, walk_rec *head) {
-    return fread(head, sizeof *head, 1, f) == 1 && walk_rec_ok(head, WALK_FILE_MAGIC) && head->w[1] == WALK_FILE_VERSION ? 0 : -1;
+    if (fread(head, sizeof *head, 1, f) != 1) {
+        RHIT(file_head_read_fail);
+        return -1;
+    }
+    if (!walk_rec_ok(head, WALK_FILE_MAGIC)) {
+        RHIT(file_head_bad);
+        return -1;
+    }
+    if (head->w[1] != WALK_FILE_VERSION) {
+        RHIT(file_head_version);
+        return -1;
+    }
+    RHIT(file_head_ok);
+    return 0;
 }
 
 int walk_file_next(FILE *f, walk_window *w) {
     const size_t got = fread(&w->head, 1, sizeof w->head, f);
-    if (got == 0) return 0;
-    if (got != sizeof w->head || !walk_rec_ok(&w->head, WALK_HEAD_MAGIC) || (w->head.w[WALK_H_FORMAT] & 0xffu) >= WALK_F_COUNT) return -1;
-    if (fread(&w->tail, sizeof w->tail, 1, f) != 1 || !walk_rec_ok(&w->tail, WALK_TAIL_MAGIC)) return -1;
-    if (w->tail.w[WALK_T_SENT] > WALK_CHUNKS_MAX || w->tail.w[WALK_T_GOOD] > w->tail.w[WALK_T_SENT]) return -1;
+    if (got == 0) {
+        RHIT(file_next_eof);
+        return 0;
+    }
+    if (got != sizeof w->head || !walk_rec_ok(&w->head, WALK_HEAD_MAGIC) || (w->head.w[WALK_H_FORMAT] & 0xffu) >= WALK_F_COUNT) {
+        RHIT(file_next_bad_head);
+        return -1;
+    }
+    if (fread(&w->tail, sizeof w->tail, 1, f) != 1 || !walk_rec_ok(&w->tail, WALK_TAIL_MAGIC)) {
+        RHIT(file_next_bad_tail);
+        return -1;
+    }
+    if (w->tail.w[WALK_T_SENT] > WALK_CHUNKS_MAX || w->tail.w[WALK_T_GOOD] > w->tail.w[WALK_T_SENT]) {
+        RHIT(file_next_bad_len);
+        return -1;
+    }
     w->blocks = w->tail.w[WALK_T_DSP] & 0xffffu;
     w->bytes = (size_t)w->tail.w[WALK_T_SENT] * WALK_CHUNK * walk_sample_bytes(w->head.w[WALK_H_FORMAT] & 0xffu) + w->blocks;
     w->chunks = w->tail.w[WALK_T_GOOD];
-    if (w->bytes > w->room) return -1;
-    return fread(w->data, 1, w->bytes, f) == w->bytes ? 1 : -1;
+    if (w->bytes > w->room) {
+        RHIT(file_next_room);
+        return -1;
+    }
+    if (fread(w->data, 1, w->bytes, f) != w->bytes) {
+        RHIT(file_next_short_body);
+        return -1;
+    }
+    RHIT(file_next_ok);
+    return 1;
 }
 
 /* ---- */
@@ -138,6 +182,7 @@ typedef struct { FILE *to; walk_decode_result *r; } video;
 static void on_picture(void *ctx, const uint8_t *au, size_t n, int key) {
     const video *v = ctx;
     (void)key;
+    RHIT(decode_picture);
     v->r->pictures++;
     v->r->bytes += n;
     if (v->to) (void)fwrite(au, 1, n, v->to);
@@ -150,7 +195,9 @@ int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r) {
     walk_rec head;
     walk_link link;
     walk_window w = { .room = WALK_WINDOW_BYTES, .data = malloc(WALK_WINDOW_BYTES) };
-    if (!w.data || walk_file_head(f, &head) != 0 || (head.w[4] & 0xffu) >= WALK_F_COUNT || walk_link_open(&link, head.w[4] & 0xffu, head.w[4] >> 8 & 0xffu, walk_receiver_radio(), &sink) != 0) {
+    if (!w.data || walk_file_head(f, &head) != 0 || (head.w[4] & 0xffu) >= WALK_F_COUNT ||
+        walk_link_open(&link, head.w[4] & 0xffu, head.w[4] >> 8 & 0xffu, walk_receiver_radio(), &sink) != 0) {
+        RHIT(decode_setup_fail);
         free(w.data);
         return -1;
     }
@@ -165,14 +212,20 @@ int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r) {
         const double us = (double)(b.tv_sec - a.tv_sec) * 1e6 + (double)(b.tv_nsec - a.tv_nsec) / 1e3;
         all += us;
         if (us > r->most_us) r->most_us = us;
+        if (us > 7163.0) RHIT(decode_slow);
         r->over += us > 7163.0;
         r->windows++;
+        RHIT(decode_window);
     }
     r->bursts = link.bursts;
+    if (r->bursts > 0) RHIT(decode_bursts);
+    if (link.dsp_words > 0) RHIT(decode_dsp);
     r->how = link.ops->dsp_how ? link.ops->dsp_how(link.rx) : 0u;
     r->mean_us = r->windows ? all / r->windows : 0;
     walk_link_close(&link);
     free(w.data);
+    if (k == 0) RHIT(decode_eof);
+    else RHIT(decode_read_err);
     return k;
 }
 
