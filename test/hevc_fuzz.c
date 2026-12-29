@@ -29,7 +29,7 @@ static uint32_t rnd(uint32_t n) {
     return n ? (uint32_t)(g_s >> 20) % n : 0u;
 }
 
-static uint8_t rnd8(void) { return (uint8_t)rnd(256); }
+static uint64_t all_good(int words) { return words == 64 ? ~0ull : ((1ull << words) - 1ull); }
 
 /* ---- mock video plane (walk_pipeline_test.c) ---- */
 static struct {
@@ -137,6 +137,35 @@ static void block(uint8_t *out, int words, uint8_t seq, const uint8_t *user, siz
     }
 }
 
+static void flip_bits(uint8_t *p, size_t n, unsigned flips) {
+    if (!n) return;
+    for (unsigned i = 0; i < flips; i++) {
+        const size_t at = (size_t)rnd((uint32_t)n);
+        p[at] ^= (uint8_t)(1u << rnd(8));
+    }
+}
+
+static void mutate_nal_types(uint8_t *p, size_t n, unsigned salt) {
+    unsigned changed = 0;
+    for (size_t at = 0; at + 5 < n && changed < 3; at++) {
+        if (p[at] || p[at + 1] || p[at + 2] || p[at + 3] != 1) continue;
+        unsigned type = (salt + 17u * changed) % 63u;
+        if (type <= 1u || type == 19u || (type >= 32u && type <= 35u) || type == 39u || type == 40u) type = (type + 23u) % 63u;
+        p[at + 4] = (uint8_t)(type << 1);
+        changed++;
+        at += 4;
+    }
+}
+
+static void damage_sps(uint8_t *p, size_t n) {
+    for (size_t at = 0; at + 12 < n; at++) {
+        if (p[at] || p[at + 1] || p[at + 2] || p[at + 3] != 1) continue;
+        if (((p[at + 4] >> 1) & 63u) != 33u) continue;
+        for (size_t k = 0; k < 12 && at + 6 + k < n; k++) p[at + 6 + k] = (uint8_t)(0xf0u | (k & 15u));
+        return;
+    }
+}
+
 static void regression_overflow_room(void) {
     walk_sink s = null_sink();
     avatar_video v;
@@ -148,7 +177,7 @@ static void regression_overflow_room(void) {
     chunk[1] = 0;
     chunk[2] = 0;
     chunk[3] = 1;
-    chunk[4] = (uint8_t)(38 << 1); /* prefix SEI: one NAL, no picture boundary */
+    chunk[4] = (uint8_t)(39 << 1); /* prefix SEI: one NAL, no picture boundary */
     chunk[5] = 1;
     for (unsigned i = 0; i < 600u; i++) avatar_video_push(&v, chunk, sizeof chunk);
     avatar_video_flush(&v);
@@ -223,11 +252,12 @@ static void scenario_osd(void) {
     /* Longest holding pattern (avatar_stream_test.c test_osd_room): never reaches sizeof o.buf. */
     avatar_osd o2;
     avatar_osd_init(&o2);
+    static uint8_t maxdp[AVATAR_MSP_MAX + 9];
     const uint8_t v2h[8] = { '$', 'X', '>', 0, 182, 0, (uint8_t)AVATAR_MSP_MAX, (uint8_t)(AVATAR_MSP_MAX >> 8) };
-    for (size_t k = 0; k < sizeof v2h; k++) avatar_osd_push(&o2, v2h + k, 1);
-    static const uint8_t zero = 0;
-    for (size_t k = 0; k < (size_t)AVATAR_MSP_MAX - 1u; k++) avatar_osd_push(&o2, &zero, 1);
-    avatar_osd_push(&o2, &zero, 1); /* completes max-size DisplayPort payload */
+    memcpy(maxdp, v2h, sizeof v2h);
+    memset(maxdp + 8, 0, AVATAR_MSP_MAX);
+    maxdp[8 + AVATAR_MSP_MAX] = crc8(maxdp + 3, 5 + AVATAR_MSP_MAX);
+    for (size_t k = 0; k < sizeof maxdp; k++) avatar_osd_push(&o2, maxdp + k, 1); /* completes max-size DisplayPort payload */
 }
 
 static size_t say(uint8_t *to, const uint8_t *p, size_t n) {
@@ -249,7 +279,7 @@ static void scenario_stream(void) {
     walk_sink sink = null_sink();
     assert(!avatar_stream_init(&st, &sink));
     block(blk, 16, 1, NULL, 0, vid, vn);
-    const uint64_t all16 = (1ull << 16) - 1ull;
+    const uint64_t all16 = all_good(16);
     avatar_stream_block(&st, blk, 16, all16);
     /* late repeat of an earlier sequence number */
     avatar_stream_block(&st, blk, 16, all16);
@@ -272,7 +302,7 @@ static void scenario_stream(void) {
     block(blk, 16, 2, pay, pn, NULL, 0);
     avatar_stream_block(&st, blk, 16, all16);
     block(blk, 16, 3, NULL, 0, vid, vn / 3);
-    avatar_stream_block(&st, blk, 16, all16 & ~(0xfull << 8)); /* missing one 288-byte part */
+    avatar_stream_block(&st, blk, 16, all16 & ~3ull); /* missing one 280-byte payload part (first video bytes) */
     uint8_t bad_user[16] = { 0, 0, 0, 0, 0xff, 0x5a, 0x0f, 4, 0, 6, 1, 2, 3, 4, 0xff, 0xff };
     block(blk, 16, 5, bad_user, sizeof bad_user, NULL, 0);
     avatar_stream_block(&st, blk, 16, all16);
@@ -297,14 +327,22 @@ static void scenario_stream(void) {
     avatar_stream_free(&st);
 }
 
-static void feed_hevc(walk_pipeline *p, const uint8_t *data, size_t len, size_t piece) {
+static void feed_hevc(walk_pipeline *p, const uint8_t *data, size_t len, size_t piece, size_t drop_at, size_t drop_len) {
     const walk_sink sink = walk_pipeline_sink(p);
     const walk_receiver_ops *ops = walk_receiver_file();
     void *rx = ops->open(&sink);
     assert(rx);
-    for (size_t at = 0; at < len; at += piece) {
-        const walk_dsp_result r = { .type = WALK_DSP_HEVC_BYTES, .data = data + at, .len = len - at < piece ? len - at : piece };
+    for (size_t at = 0; at < len;) {
+        if (drop_len && at >= drop_at && at < drop_at + drop_len) {
+            at = drop_at + drop_len;
+            continue;
+        }
+        size_t span = len - at;
+        if (drop_len && at < drop_at && at + span > drop_at) span = drop_at - at;
+        const size_t m = span < piece ? span : piece;
+        const walk_dsp_result r = { .type = WALK_DSP_HEVC_BYTES, .data = data + at, .len = m };
         assert(ops->push_dsp(rx, &r) == 0);
+        at += m;
     }
     ops->flush(rx);
     ops->close(rx);
@@ -330,9 +368,9 @@ static void scenario_pipeline_files(void) {
     memset(&M, 0, sizeof M);
     walk_pipeline pipe;
     walk_pipeline_init(&pipe, &OSD, 0, now_us);
-    feed_hevc(&pipe, p720, n720, 17);
+    feed_hevc(&pipe, p720, n720, 17, 0, 0);
     /* size change on a later keyframe */
-    feed_hevc(&pipe, p1080, n1080, 4096);
+    feed_hevc(&pipe, p1080, n1080, 4096, 0, 0);
     walk_pipeline_close(&pipe);
     free(p720);
     free(p1080);
@@ -346,9 +384,35 @@ static void scenario_pipeline_submit_fail(void) {
     M.fail_next = 2;
     walk_pipeline pipe;
     walk_pipeline_init(&pipe, &OSD, 1, now_us); /* pace_sleep */
-    feed_hevc(&pipe, p, n, 1);
+    feed_hevc(&pipe, p, n, 1, 0, 0);
     walk_pipeline_close(&pipe);
     free(p);
+}
+
+static size_t user_payload(uint8_t *to, size_t room, unsigned r) {
+    size_t n = 4;
+    memset(to, 0, room);
+    if (room < 32) return room;
+    if (r % 2 == 0) {
+        uint8_t m[15 + 32];
+        memset(m, 0, sizeof m);
+        m[0] = 0x20;
+        m[1] = 0x42;
+        const uint8_t osd_dp[] = { 4 };
+        const uint8_t msp_h[8] = { '$', 'X', '>', 0, 182, 0, (uint8_t)sizeof osd_dp, 0 };
+        memcpy(m + 15, msp_h, 8);
+        memcpy(m + 23, osd_dp, sizeof osd_dp);
+        m[15 + 8 + sizeof osd_dp] = crc8(m + 18, 5 + sizeof osd_dp);
+        const size_t mlen = 15 + 9 + sizeof osd_dp;
+        if (n + mlen + 8 <= room) n += say(to + n, m, mlen);
+    }
+    if (r % 3 == 0 && n + 24 <= room) {
+        static const uint8_t bad[] = { 1, 5, 3, 0x19, 1, 2, 3, 0x1d, 4, 5, 6 };
+        const size_t at = n;
+        n += say(to + n, bad, sizeof bad);
+        to[at + 5] ^= 0x40; /* corrupt message header checksum */
+    }
+    return n;
 }
 
 static void scenario_pipeline_drop_early(void) {
@@ -405,32 +469,75 @@ static void scenario_pre_start_bytes(void) {
     avatar_video_free(&v);
 }
 
-static void fuzz_round_stream(unsigned r) {
-    static uint8_t pay[AVATAR_PAYLOAD_MAX + 2000], data[AVATAR_PARTS_MAX * AVATAR_PART];
-    const int parts = 8 + (int)rnd(16);
-    size_t n = 4;
-    memset(pay, 0, sizeof pay);
-    while (n < (size_t)parts * AVATAR_PART_BYTES && rnd(5)) {
-        static const uint8_t head[6] = { 0, 0, 0, 1, 38, 1 };
-        for (size_t i = 0; i < 6 && n < (size_t)parts * AVATAR_PART_BYTES; i++) pay[n++] = head[i];
-        for (unsigned k = 0; k < rnd(400) && n < (size_t)parts * AVATAR_PART_BYTES; k++) pay[n++] = rnd8();
+static void fuzz_round_stream(avatar_stream *st, uint8_t *seq, unsigned r) {
+    static uint8_t user[AVATAR_PAYLOAD_MAX];
+    static uint8_t vid[1 << 15];
+    static uint8_t blk[AVATAR_PARTS_MAX * AVATAR_PART];
+    const int parts = 10 + (int)rnd(AVATAR_PARTS_MAX - 9);
+    const int words = 2 * parts;
+    const size_t room = (size_t)parts * AVATAR_PART_BYTES;
+    const int key = (r % 5u) == 0u;
+    size_t vn = picture(vid, key, 80 + rnd(220));
+    const unsigned mode = r % 5u;
+    if (mode == 0 && vn > 24) vn -= 1u + rnd((uint32_t)(vn / 3u));
+    if (mode == 1) flip_bits(vid, vn, 3 + rnd(8));
+    if (mode == 2) mutate_nal_types(vid, vn, r + 7u);
+    if (mode == 3) damage_sps(vid, vn);
+    size_t un = user_payload(user, room, r);
+    if (un > room) un = room;
+    if (vn > room - un) vn = room - un;
+    if (r % 13u == 0u) *seq = (uint8_t)(*seq + AVATAR_WAIT + 20u);
+    block(blk, words, *seq, user, un, vid, vn);
+    uint64_t good = all_good(words);
+    if (mode == 4 || r % 11u == 0u) {
+        size_t first_video_part = un / AVATAR_PART_BYTES;
+        if (first_video_part >= (size_t)parts) first_video_part = 0;
+        const size_t avail = (size_t)parts - first_video_part;
+        const size_t miss = first_video_part + (avail ? (size_t)rnd((uint32_t)avail) : 0u);
+        good &= ~(3ull << (2u * miss));
     }
-    const size_t all = (size_t)parts * AVATAR_PART_BYTES;
-    const size_t video = rnd((uint32_t)all + 1);
-    const uint8_t seq = (uint8_t)(r & 255);
-    for (int k = 0; k < parts; k++) {
-        uint8_t *p = data + k * AVATAR_PART;
-        const uint8_t h[8] = { seq, (uint8_t)(video >> 8), (uint8_t)video, 0, 0, 0, 0, 0x5a };
-        memcpy(p, h, 8);
-        memcpy(p + 8, pay + k * AVATAR_PART_BYTES, AVATAR_PART_BYTES);
+    if (r % 9u == 0u) good &= ~(1ull << rnd((uint32_t)words));
+    avatar_stream_block(st, blk, words, good);
+    if (r % 7u == 0u) avatar_stream_block(st, blk, words, good);
+    if (r % 17u == 0u) avatar_stream_flush(st);
+    (*seq)++;
+}
+
+static void fuzz_round_pipeline(unsigned r) {
+    static uint8_t raw[1 << 15], mut[1 << 15];
+    size_t n = picture(raw, 1, 100 + rnd(180));
+    assert(n <= sizeof raw);
+    memcpy(mut, raw, n);
+    size_t drop_at = 0, drop_len = 0;
+    switch (r % 5u) {
+    case 0:
+        break;
+    case 1:
+        if (n > 24) n -= 1u + rnd((uint32_t)(n / 4u));
+        break;
+    case 2:
+        flip_bits(mut, n, 4 + rnd(9));
+        break;
+    case 3:
+        mutate_nal_types(mut, n, 0x31u + r);
+        break;
+    default:
+        damage_sps(mut, n);
+        if (n > 32) {
+            drop_at = n / 3u;
+            drop_len = 4u + rnd(24);
+        }
+        break;
     }
-    avatar_stream st;
-    walk_sink s = null_sink();
-    assert(!avatar_stream_init(&st, &s));
-    uint64_t good = rnd(4) ? ~0ull : (uint64_t)rnd(1u << 20);
-    avatar_stream_block(&st, data, 2 * parts, good);
-    if (rnd(3) == 0) avatar_stream_flush(&st);
-    avatar_stream_free(&st);
+    walk_pipeline pipe;
+    memset(&M, 0, sizeof M);
+    walk_pipeline_init(&pipe, &OSD, 0, now_us);
+    feed_hevc(&pipe, mut, n, 1u + rnd(320), drop_at, drop_len);
+    if (r % 4u == 0u) {
+        const size_t pn = picture(mut, 0, 80 + rnd(120));
+        feed_hevc(&pipe, mut, pn, 3u + rnd(64), 0, 0);
+    }
+    walk_pipeline_close(&pipe);
 }
 
 static void run_seed(uint64_t seed, unsigned rounds) {
@@ -447,12 +554,25 @@ static void run_seed(uint64_t seed, unsigned rounds) {
     scenario_pipeline_drop_early();
     scenario_pipeline_files();
     scenario_pipeline_submit_fail();
+    avatar_stream_fuzz_hit a0 = *avatar_stream_fuzz_hits();
+    walk_pipeline_fuzz_hit w0 = *walk_pipeline_fuzz_hits();
     avatar_stream st;
     walk_sink s = null_sink();
     assert(!avatar_stream_init(&st, &s));
-    for (unsigned r = 0; r < rounds; r++) fuzz_round_stream(r);
+    uint8_t seq = 42;
+    for (unsigned r = 0; r < rounds; r++) fuzz_round_stream(&st, &seq, r);
     avatar_stream_flush(&st);
     avatar_stream_free(&st);
+    for (unsigned r = 0; r < rounds / 4u + 8u; r++) fuzz_round_pipeline(r);
+    const avatar_stream_fuzz_hit *a1 = avatar_stream_fuzz_hits();
+    const walk_pipeline_fuzz_hit *w1 = walk_pipeline_fuzz_hits();
+    assert(a1->msg_bad > a0.msg_bad);
+    assert(a1->msg_osd_embed > a0.msg_osd_embed);
+    assert(a1->incomplete > a0.incomplete);
+    assert(a1->part_lost > a0.part_lost);
+    assert(w1->drop_idle > w0.drop_idle);
+    assert(g_units > 0u);
+    assert(g_osd > 0u);
 }
 
 #define NEED(F) assert((F) > 0u && "fuzz never reached " #F)
@@ -497,6 +617,8 @@ static void assert_hits(void) {
     NEED(w->pace_sleep);
     NEED(w->osd_hook);
     NEED(w->telem_hook);
+    assert(g_units > 0u);
+    assert(g_osd > 0u);
     printf("hevc_fuzz: stream room %u sei %u/%u slice %u units %u/%u osd %u block %u resync %u | pipe open %u resize %u drop %u/%u ok %u\n",
            a->room_overflow, a->sei_complete, a->sei_picture_end, a->slice_boundary, a->unit_open, a->unit_drop, a->osd_whole, a->block_unread, a->resync,
            w->video_open, w->size_change_fail, w->drop_idle, w->drop_submit_fail, w->submit_ok);
