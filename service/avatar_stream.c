@@ -9,6 +9,17 @@
 #include <string.h>
 
 #include "fpvos_sps.h"
+#include "hevc_fuzz.h"
+
+#ifdef HEVC_FUZZ_COUNTERS
+static avatar_stream_fuzz_hit g_as_fuzz;
+
+void avatar_stream_fuzz_hit_reset(void) { memset(&g_as_fuzz, 0, sizeof g_as_fuzz); }
+const avatar_stream_fuzz_hit *avatar_stream_fuzz_hits(void) { return &g_as_fuzz; }
+#define AS_HIT(F) (g_as_fuzz.F++)
+#else
+#define AS_HIT(F) ((void)0)
+#endif
 
 /* ---- the HEVC stream ---- */
 
@@ -36,8 +47,13 @@ static void unit_out(avatar_video *v, size_t n) {
         if (v->open) {
             v->units++;
             v->units_hurt += (uint32_t)v->hurt;
+            AS_HIT(unit_open);
+            if (v->hurt) AS_HIT(unit_hurt);
             if (v->sink.access_unit) v->sink.access_unit(v->sink.ctx, v->buf, n, v->key && !v->hurt);
-        } else v->units_dropped++;
+        } else {
+            AS_HIT(unit_drop);
+            v->units_dropped++;
+        }
         v->sets = 0;
         v->hurt = 0;
     }
@@ -61,13 +77,17 @@ static size_t sei_length(const uint8_t *p, size_t n) {
         if (zeros >= 2 && b == 3) { zeros = 0; continue; }
         zeros = b ? 0 : zeros + 1;
         if (field == 0) {
-            if (b == 0x80 && size == -1) return at + 1;
+            if (b == 0x80 && size == -1) {
+                AS_HIT(sei_complete);
+                return at + 1;
+            }
             if (b != 0xff) field = 1, size = 0;
         } else if (field == 1) {
             size += b;
             if (b != 0xff) left = size, field = left ? 2 : 0, size = left ? 0 : -1;
         } else if (!--left) field = 0, size = -1;
     }
+    AS_HIT(sei_need_more);
     return 0;
 }
 
@@ -75,7 +95,10 @@ static size_t sei_length(const uint8_t *p, size_t n) {
 static void look(avatar_video *v) {
     const uint8_t *p = v->buf + v->nal + v->head;
     const size_t n = v->len - v->nal - (size_t)v->head;
-    if (n < 2) return;
+    if (n < 2) {
+        AS_HIT(push_short_nal);
+        return;
+    }
     const int type = p[0] >> 1 & 63, slice = type < 32;
     int place = 0;
     if (slice) {
@@ -85,14 +108,24 @@ static void look(avatar_video *v) {
         if (type >= IRAP_FIRST && type <= IRAP_LAST) (void)fpvos_bits_get(&b, 1);
         (void)fpvos_bits_ue(&b); /* its picture parameter set */
         place = first ? 0 : (int)fpvos_bits_get(&b, 8);
-        if (v->picture && (first || place <= v->last)) unit_out(v, v->nal);
+        if (v->picture && (first || place <= v->last)) {
+            AS_HIT(slice_boundary);
+            unit_out(v, v->nal);
+        }
         v->last = place;
         v->picture = 1;
+        if (type >= IRAP_FIRST && type <= 21) AS_HIT(slice_irap);
         v->key |= type >= IRAP_FIRST && type <= 21;
     } else {
         const int before = (type >= VPS && type <= AUD) || type == SEI_BEFORE || (type >= 41 && type <= 44) || (type >= 48 && type <= 55);
-        if (v->picture && before) unit_out(v, v->nal);
-        if (type >= VPS && type <= PPS) v->sets |= 1 << (type - VPS);
+        if (v->picture && before) {
+            AS_HIT(param_boundary);
+            unit_out(v, v->nal);
+        }
+        if (type >= VPS && type <= PPS) {
+            AS_HIT(param_set);
+            v->sets |= 1 << (type - VPS);
+        }
     }
     v->known = 1 + type;
 }
@@ -101,6 +134,7 @@ void avatar_video_push(avatar_video *v, const uint8_t *p, size_t n) {
     for (size_t k = 0; k < n; k++) {
         const uint8_t b = p[k];
         if (v->len == v->room) { /* no picture is so long */
+            AS_HIT(room_overflow);
             v->len = v->nal = 0;
             v->head = v->known = v->picture = v->key = 0;
             v->last = -1;
@@ -110,7 +144,10 @@ void avatar_video_push(avatar_video *v, const uint8_t *p, size_t n) {
             /* a start code, with the zero ahead of it if there is one */
             const unsigned z = v->zeros > 3 ? 3 : v->zeros;
             if (v->head && !v->skip && !v->known) look(v); /* a short one that ends here */
-            if (v->skip) v->len = v->nal;
+            if (v->skip) {
+                AS_HIT(skip_sync);
+                v->len = v->nal;
+            }
             else v->len -= z;
             v->nal = v->len;
             v->head = (int)z + 1;
@@ -124,6 +161,7 @@ void avatar_video_push(avatar_video *v, const uint8_t *p, size_t n) {
         if (v->skip || !v->head) {
             if (v->head || v->skip) continue;
             /* before the first start code: only its zeros are kept */
+            AS_HIT(pre_start);
             if (b) v->len = 0;
             else if (v->len < 3) v->buf[v->len++] = 0;
             continue;
@@ -131,6 +169,7 @@ void avatar_video_push(avatar_video *v, const uint8_t *p, size_t n) {
         v->buf[v->len++] = b;
         if (!v->known) look(v);
         if (v->known == 1 + SEI_AFTER && v->picture && b == 0x80 && sei_length(v->buf + v->nal + v->head, v->len - v->nal - (size_t)v->head)) {
+            AS_HIT(sei_picture_end);
             unit_out(v, v->len);
             v->nal = 0;
             v->head = v->known = 0;
@@ -139,6 +178,7 @@ void avatar_video_push(avatar_video *v, const uint8_t *p, size_t n) {
 }
 
 void avatar_video_lost(avatar_video *v) {
+    AS_HIT(video_lost);
     /* The NAL unit that is cut is of no use: a slice of it would be decoded wrongly */
     if (v->head && !v->skip) v->len = v->nal;
     else if (!v->head) v->len = v->nal = 0;
@@ -148,6 +188,7 @@ void avatar_video_lost(avatar_video *v) {
 }
 
 void avatar_video_flush(avatar_video *v) {
+    AS_HIT(video_flush);
     if (v->head && !v->skip && !v->known) look(v);
     if (v->skip) v->len = v->nal;
     unit_out(v, v->len);
@@ -224,7 +265,7 @@ int avatar_osd_push(avatar_osd *o, const uint8_t *p, size_t n) {
     int shown = 0;
     for (size_t k = 0; k < n; k++) {
         /* msp_length() ends a frame before the buffer does (test_osd_room); this holds should that ever change */
-        if (o->len == sizeof o->buf) o->len = 0, o->bad++;
+        if (o->len == sizeof o->buf) AS_HIT(osd_overrun), o->len = 0, o->bad++;
         o->buf[o->len++] = p[k];
         while (o->len) {
             const int all = msp_length(o->buf, o->len);
@@ -236,11 +277,26 @@ int avatar_osd_push(avatar_osd *o, const uint8_t *p, size_t n) {
                     uint8_t x = 0;
                     for (int i = 3; i < all; i++) x ^= o->buf[i];
                     ok = !x;
-                    if (ok && o->buf[4] == 182) shown += display_port(o, o->buf + 5, o->buf[3]);
+                    if (ok && o->buf[4] == 182) {
+                        const int got = display_port(o, o->buf + 5, o->buf[3]);
+                        if (got) AS_HIT(osd_dp_show);
+                        shown += got;
+                    }
                 } else {
                     ok = crc8(o->buf + 3, (size_t)all - 3) == 0;
-                    if (ok && (o->buf[4] | o->buf[5] << 8) == 182) shown += o->buf[8] == 53 && all > 9 ? whole_screen(o, o->buf + 8, (size_t)all - 9) : display_port(o, o->buf + 8, (size_t)all - 9);
+                    if (ok && (o->buf[4] | o->buf[5] << 8) == 182) {
+                        int got;
+                        if (o->buf[8] == 53 && all > 9) {
+                            got = whole_screen(o, o->buf + 8, (size_t)all - 9);
+                            if (got) AS_HIT(osd_whole);
+                        } else {
+                            got = display_port(o, o->buf + 8, (size_t)all - 9);
+                            if (got) AS_HIT(osd_dp_show);
+                        }
+                        shown += got;
+                    }
                 }
+                if (!ok) AS_HIT(osd_bad);
                 o->bad += !ok;
             }
             /* a frame may begin within what was taken for one */
@@ -269,6 +325,7 @@ static void message(avatar_stream *s, const uint8_t *p, size_t n) {
         if (w <= 8192 && h <= 8192 && f <= 1000) t->width = (int)w, t->height = (int)h, t->fps = (int)f;
         t->video_count = le32(p + n - 4);
     } else if (p[0] == 0x20 && n > 15 && p[1] == 0x42) {
+        AS_HIT(msg_osd_embed);
         if (avatar_osd_push(&s->osd, p + 15, n - 15) && s->sink.osd) s->sink.osd(s->sink.ctx, &s->osd.screen);
     } else if (p[0] == 0x20 && n >= 15 + 41 && p[1] == 0x0e && p[15] == 0xfe) {
         const uint8_t *q = p + 15;
@@ -285,9 +342,18 @@ static void user_area(avatar_stream *s, const uint8_t *p, size_t n) {
         if (p[at] != 0xff || p[at + 1] != 0x5a || p[at + 2] != 0x0f) { at++; continue; }
         const size_t len = le16(p + at + 3);
         uint32_t sum = 0;
-        if ((uint8_t)(0xffu + 0x5au + 0x0fu + p[at + 3] + p[at + 4]) != p[at + 5] || !len || at + 8 + len > n) { s->said.bad++, at++; continue; }
+        if ((uint8_t)(0xffu + 0x5au + 0x0fu + p[at + 3] + p[at + 4]) != p[at + 5] || !len || at + 8 + len > n) {
+            AS_HIT(msg_bad);
+            s->said.bad++, at++;
+            continue;
+        }
         for (size_t k = 0; k < len; k++) sum += p[at + 6 + k];
-        if ((sum & 0xffffu) != le16(p + at + 6 + len)) { s->said.bad++, at++; continue; }
+        if ((sum & 0xffffu) != le16(p + at + 6 + len)) {
+            AS_HIT(msg_bad);
+            s->said.bad++, at++;
+            continue;
+        }
+        AS_HIT(msg_ok);
         s->said.messages++;
         message(s, p + at + 6, len);
         at += 8 + len;
@@ -314,18 +380,24 @@ void avatar_stream_free(avatar_stream *s) { avatar_video_free(&s->video); }
 static void deliver(avatar_stream *s) {
     avatar_slot *b = &s->slot[s->next % AVATAR_SLOTS];
     if (!b->full) {
+        AS_HIT(given_up);
         s->given_up++;
         avatar_video_lost(&s->video);
     } else {
         const int parts = b->words_n / 2, from = b->user, to = b->user + b->video;
         uint8_t user[AVATAR_PAYLOAD_MAX] = { 0 };
+        if (!complete(b)) AS_HIT(incomplete);
         s->incomplete += !complete(b);
         for (int k = 0; k < parts && k * AVATAR_PART_BYTES < from; k++) if (part_good(b, k)) memcpy(user + k * AVATAR_PART_BYTES, b->data + k * AVATAR_PART + AVATAR_PART_HEAD, AVATAR_PART_BYTES);
         user_area(s, user, (size_t)from);
         for (int k = 0; k < parts; k++) {
             const int first = k * AVATAR_PART_BYTES, a = first > from ? first : from, e = first + AVATAR_PART_BYTES < to ? first + AVATAR_PART_BYTES : to;
             if (a >= e) continue;
-            if (!part_good(b, k)) { avatar_video_lost(&s->video); continue; }
+            if (!part_good(b, k)) {
+                AS_HIT(part_lost);
+                avatar_video_lost(&s->video);
+                continue;
+            }
             avatar_video_push(&s->video, b->data + k * AVATAR_PART + AVATAR_PART_HEAD + a - first, (size_t)(e - a));
             s->video_bytes += (uint32_t)(e - a);
         }
@@ -355,7 +427,10 @@ void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint6
         else agree &= !memcmp(head, p, AVATAR_PART_HEAD);
     }
     const uint32_t video = head ? be16(head + 1) : 0, user = head ? be32(head + 3) / 32u : 0;
-    if (!head || !agree || head[7] != 0x5a || user + video > (uint32_t)(words / 2 * AVATAR_PART_BYTES)) s->unread++;
+    if (!head || !agree || head[7] != 0x5a || user + video > (uint32_t)(words / 2 * AVATAR_PART_BYTES)) {
+        AS_HIT(block_unread);
+        s->unread++;
+    }
     else {
         const uint8_t seq = head[0];
         int off = s->running ? (int8_t)(uint8_t)(seq - s->next) : 0;
@@ -367,15 +442,20 @@ void avatar_stream_block(avatar_stream *s, const uint8_t *data, int words, uint6
             if (s->strange < 3) return;
             while (ahead(s) >= 0) deliver(s);
             avatar_video_lost(&s->video);
+            AS_HIT(resync);
             s->resyncs++;
             s->next = seq, s->newest = (uint8_t)(seq - 1), off = 0;
         }
         s->strange = 0;
-        if (off < 0) s->repeats++;
+        if (off < 0) {
+            AS_HIT(repeat);
+            s->repeats++;
+        }
         else {
             avatar_slot *b = &s->slot[seq % AVATAR_SLOTS];
             if (b->full && b->words_n == words && b->user == user && b->video == video) {
                 /* again: what was wrong may be right now */
+                AS_HIT(repeat);
                 s->repeats++;
                 for (int w = 0; w < words; w++) if (good >> w & 1u) memcpy(b->data + w * (AVATAR_PART / 2), data + w * (AVATAR_PART / 2), AVATAR_PART / 2);
                 b->good |= good;
