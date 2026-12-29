@@ -74,4 +74,5 @@ bash test/lane-w-fuzz-wiq.sh
 bash test/lane-w-fuzz-rx.sh
 bash test/lane-w-fuzz-link.sh
 bash test/lane-w-fuzz-hevc.sh
+bash test/lane-w-tsan.sh
 echo ALL HOST TESTS OK
