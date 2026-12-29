@@ -526,7 +526,7 @@ static void fuzz_parse_round_kind(unsigned kind) {
 
 static void fuzz_parse_round(unsigned round) {
     (void)round;
-    fuzz_parse_round_kind(rnd(18u));
+    fuzz_parse_round_kind(rnd(24u)); /* kinds 18–23: stream wrap, lost seq, dsp-only, … */
 }
 
 static void deliver_cut_window(void) {
