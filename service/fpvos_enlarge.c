@@ -45,6 +45,15 @@ static uint64_t mono_us(void) {
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
+void fpvos_enlarge_close(fpvos_enlarge *e) {
+    if (!e) return;
+    if (e->device && e->device_close) (void)e->device_close(e->device);
+    e->draw = NULL;
+    e->device_close = NULL;
+    e->device = NULL;
+    e->inst = NULL;
+}
+
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memset(e, 0, sizeof *e);
     e->width = (uint32_t)width;
@@ -54,13 +63,19 @@ int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memcpy(&e->draw, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_open");
     memcpy(&device_open, &p, sizeof p);
+    /* Host tests export this. In-tree, libduml_hal.so export and signature are both unverified. */
+    p = dlsym(hal, "duss_hal_2d_device_close");
+    memcpy(&e->device_close, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_create_instance");
     memcpy(&create, &p, sizeof p);
     static uint64_t zero;
     static const uint8_t config[4] = { 0u, 1u, 1u }; /* the first: draw returns when it is done */
-    void *dev = NULL;
-    if (!e->draw || !device_open || !create || device_open(&zero, &dev) != 0) return -1;
-    return create(dev, config, &e->inst) == 0 ? 0 : -1;
+    if (!e->draw || !device_open || !create || device_open(&zero, &e->device) != 0) return -1;
+    if (create(e->device, config, &e->inst) != 0) {
+        fpvos_enlarge_close(e);
+        return -1;
+    }
+    return 0;
 }
 
 int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y) {

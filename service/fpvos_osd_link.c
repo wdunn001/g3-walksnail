@@ -24,11 +24,15 @@ static int64_t mono_ms(void) {
 
 int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
     memset(l, 0, sizeof *l);
-    pthread_mutex_init(&l->mu, NULL);
+    l->fd = -1;
+    if (pthread_mutex_init(&l->mu, NULL) != 0) return -1;
     l->to.sun_family = AF_UNIX;
     int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/walksnail/" TG_OSD_UI_SOCKET_FILE, run_root);
     l->fd = (n > 0 && (size_t)n < sizeof l->to.sun_path) ? socket(AF_UNIX, SOCK_DGRAM, 0) : -1;
-    if (l->fd < 0) return -1;
+    if (l->fd < 0) {
+        pthread_mutex_destroy(&l->mu);
+        return -1;
+    }
     (void)fcntl(l->fd, F_SETFD, FD_CLOEXEC);
     const int room = 4 * (int)sizeof(fpvos_osd_msg); /* macOS (host test) allows 2 KB otherwise */
     (void)setsockopt(l->fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
