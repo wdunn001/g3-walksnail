@@ -208,6 +208,7 @@ static _Atomic unsigned g_threads_stop;
 static _Atomic unsigned g_link_windows;
 static pthread_mutex_t g_sink_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic unsigned g_sink_units;
+static walk_link g_link; /* opened before the feed, then the receiver thread's alone */
 
 static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
     (void)ctx;
@@ -221,25 +222,19 @@ static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
 
 static void *receiver_loop(void *arg) {
     (void)arg;
-    const walk_sink sink = { NULL, on_au, NULL, NULL };
-    walk_link link;
-    assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
-    link.follow = 1;
-    link.use_dsp = 0;
-    walk_plan plan = link.track.plan;
+    walk_plan plan = g_link.track.plan;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
         walk_window *w = walk_feed_next(g_feed, 15);
         if (w) {
-            const int changed = walk_link_window(&link, w);
+            const int changed = walk_link_window(&g_link, w);
             atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
             walk_feed_done(g_feed, w);
-            if (changed && walk_plan_ok(&link.track.plan) && link.track.plan.id != plan.id) {
-                plan = link.track.plan;
+            if (changed && walk_plan_ok(&g_link.track.plan) && g_link.track.plan.id != plan.id) {
+                plan = g_link.track.plan;
                 (void)walk_feed_plan(g_feed, &plan);
             }
         }
     }
-    walk_link_close(&link);
     return NULL;
 }
 
@@ -271,10 +266,12 @@ static void run_once(unsigned ms) {
     sim_init(1ull * WALK_STREAM_WRAP - 200000u, 999u, air, host);
     assert(!pthread_create(&g_bus.thread, NULL, radio, NULL));
 
-    const walk_plan plan = { .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = 8u * WALK_CHUNK, .chunks = 8u };
+    const walk_sink sink = { NULL, on_au, NULL, NULL };
+    assert(!walk_link_open(&g_link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
+    g_link.use_dsp = 0;
     const walk_port port = { NULL, port_read, port_write, port_close };
     uint32_t status = 0u;
-    g_feed = walk_feed_open(&port, &plan, 60u, &status);
+    g_feed = walk_feed_open(&port, &g_link.track.plan, 60u, &status);
     assert(g_feed && !status);
 
     atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
@@ -294,7 +291,9 @@ static void run_once(unsigned ms) {
         struct timespec t1;
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec) / 1000u;
-        if (us >= end || atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT) break;
+        if (us >= end || (atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT &&
+                          atomic_load_explicit(&g_sink_units, memory_order_acquire) && atomic_load_explicit(&g_plan_writes, memory_order_acquire)))
+            break;
     }
 
     atomic_store_explicit(&g_threads_stop, 1u, memory_order_release);
@@ -305,6 +304,7 @@ static void run_once(unsigned ms) {
     walk_feed_stats_get(g_feed, &fin);
     walk_feed_close(g_feed);
     g_feed = NULL;
+    walk_link_close(&g_link);
 
     assert(atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u);
     assert(fin.windows >= WANT / 2u);

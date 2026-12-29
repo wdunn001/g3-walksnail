@@ -63,7 +63,7 @@ if have_tsan; then
 else
   echo "lane-w-tsan: thread sanitizer unavailable, stress loop"
   cc "${SRC[@]}" -o "${TSAN_BIN}"
-  export WALK_TSAN_MS=3000
+  export WALK_TSAN_MS=15000 # at most: a run ends as soon as all it asks for was seen
   export WALK_TSAN_STRESS=8
   echo "lane-w-tsan: running stress binary"
   "${TSAN_BIN}"
