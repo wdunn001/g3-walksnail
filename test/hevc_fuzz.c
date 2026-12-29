@@ -124,12 +124,14 @@ static size_t picture(uint8_t *to, int key, size_t slice) {
     return n + nal(to + n, 40, 0, 0, 0);
 }
 
-static void block(uint8_t *out, int words, uint8_t seq, const uint8_t *vid, size_t vn) {
+static void block(uint8_t *out, int words, uint8_t seq, const uint8_t *user, size_t un, const uint8_t *vid, size_t vn) {
     uint8_t pay[AVATAR_PAYLOAD_MAX] = { 0 };
-    if (vn) memcpy(pay, vid, vn < sizeof pay ? vn : sizeof pay);
+    if (un) memcpy(pay, user, un);
+    if (vn) memcpy(pay + un, vid, vn < sizeof pay - un ? vn : sizeof pay - un);
     for (int k = 0; k < words / 2; k++) {
         uint8_t *p = out + AVATAR_PART * k;
-        const uint8_t head[8] = { seq, (uint8_t)(vn >> 8), (uint8_t)vn, 0, 0, 0, 0, 0x5a };
+        const uint32_t u = (uint32_t)un * 32u;
+        const uint8_t head[8] = { seq, (uint8_t)(vn >> 8), (uint8_t)vn, (uint8_t)(u >> 24), (uint8_t)(u >> 16), (uint8_t)(u >> 8), (uint8_t)u, 0x5a };
         memcpy(p, head, 8);
         memcpy(p + 8, pay + AVATAR_PART_BYTES * k, AVATAR_PART_BYTES);
     }
@@ -216,12 +218,16 @@ static void scenario_osd(void) {
     whole[8 + sizeof body] = crc8(whole + 3, 5 + sizeof body);
     avatar_osd_push(&o, frame, n);
     avatar_osd_push(&o, whole, 9 + sizeof body);
-    /* fill MSP buffer to force overrun */
-    static uint8_t pad[AVATAR_MSP_MAX + 32];
-    memset(pad, '$', sizeof pad);
-    avatar_osd_push(&o, pad, sizeof pad);
     uint8_t bad[12] = { '$', 'X', '>', 0, 182, 0, 2, 0, 0, 0, 0, 0xff };
     avatar_osd_push(&o, bad, sizeof bad);
+    /* Longest holding pattern (avatar_stream_test.c test_osd_room): never reaches sizeof o.buf. */
+    avatar_osd o2;
+    avatar_osd_init(&o2);
+    const uint8_t v2h[8] = { '$', 'X', '>', 0, 182, 0, (uint8_t)AVATAR_MSP_MAX, (uint8_t)(AVATAR_MSP_MAX >> 8) };
+    for (size_t k = 0; k < sizeof v2h; k++) avatar_osd_push(&o2, v2h + k, 1);
+    static const uint8_t zero = 0;
+    for (size_t k = 0; k < (size_t)AVATAR_MSP_MAX - 1u; k++) avatar_osd_push(&o2, &zero, 1);
+    avatar_osd_push(&o2, &zero, 1); /* completes max-size DisplayPort payload */
 }
 
 static size_t say(uint8_t *to, const uint8_t *p, size_t n) {
@@ -242,7 +248,7 @@ static void scenario_stream(void) {
     avatar_stream st;
     walk_sink sink = null_sink();
     assert(!avatar_stream_init(&st, &sink));
-    block(blk, 16, 1, vid, vn);
+    block(blk, 16, 1, NULL, 0, vid, vn);
     const uint64_t all16 = (1ull << 16) - 1ull;
     avatar_stream_block(&st, blk, 16, all16);
     /* late repeat of an earlier sequence number */
@@ -263,24 +269,29 @@ static void scenario_stream(void) {
     fmt[0] = 4;
     size_t pn = say(pay, fmt, sizeof fmt);
     pn += say(pay + pn, m, mlen);
-    block(blk, 16, 2, pay, pn);
+    block(blk, 16, 2, pay, pn, NULL, 0);
     avatar_stream_block(&st, blk, 16, all16);
-    block(blk, 16, 3, vid, vn / 3);
+    block(blk, 16, 3, NULL, 0, vid, vn / 3);
     avatar_stream_block(&st, blk, 16, all16 & ~(0xfull << 8)); /* missing one 288-byte part */
-    uint8_t bad_user[16] = { 0xff, 0x5a, 0x0f, 4, 0, 5, 1, 2, 3, 4, 0xff, 0xff };
-    block(blk, 16, 5, bad_user, sizeof bad_user);
+    uint8_t bad_user[16] = { 0, 0, 0, 0, 0xff, 0x5a, 0x0f, 4, 0, 6, 1, 2, 3, 4, 0xff, 0xff };
+    block(blk, 16, 5, bad_user, sizeof bad_user, NULL, 0);
+    avatar_stream_block(&st, blk, 16, all16);
+    /* three blocks far ahead of next while it is still small (later wait-loop seq 4..n resets strange) */
+    block(blk, 16, 220, NULL, 0, vid, 64);
+    avatar_stream_block(&st, blk, 16, all16);
+    avatar_stream_block(&st, blk, 16, all16);
     avatar_stream_block(&st, blk, 16, all16);
     for (int k = 4; k <= AVATAR_WAIT + 6; k++) {
-        block(blk, 16, (uint8_t)k, vid, vn / 4);
+        block(blk, 16, (uint8_t)k, NULL, 0, vid, vn / 4);
         avatar_stream_block(&st, blk, 16, 0);
     }
     uint8_t junk[AVATAR_PART];
     memset(junk, 0xff, sizeof junk);
     junk[7] = 0x5a;
     avatar_stream_block(&st, junk, 4, 3u);
-    block(blk, 16, (uint8_t)250, vid, vn / 2);
+    block(blk, 16, (uint8_t)250, NULL, 0, vid, vn / 2);
     for (int k = 0; k < 3; k++) avatar_stream_block(&st, blk, 16, all16);
-    block(blk, 16, (uint8_t)251, vid, vn / 2);
+    block(blk, 16, (uint8_t)251, NULL, 0, vid, vn / 2);
     avatar_stream_block(&st, blk, 16, all16);
     avatar_stream_flush(&st);
     avatar_stream_free(&st);
@@ -466,7 +477,6 @@ static void assert_hits(void) {
     NEED(a->unit_hurt);
     NEED(a->video_lost);
     NEED(a->video_flush);
-    NEED(a->osd_overrun);
     NEED(a->osd_bad);
     NEED(a->osd_whole);
     NEED(a->osd_dp_show);
