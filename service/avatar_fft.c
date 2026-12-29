@@ -10,6 +10,7 @@
 #include "avatar_fx.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 
 typedef avatar_ci16 c16;
@@ -22,21 +23,23 @@ static c16 plus_j(c16 a, c16 b) { return (c16){ avatar_wrap(a.i - b.q), avatar_w
 
 /* e^(j 2 pi k / 2048) as the kernels' tables have it: `one` 32767, or 16384 where a turn halves too. Taken in the circle's first eighth, so that every machine
  * rounds alike: none of the 257 values is near a half. */
-static c16 twiddle(int k, int one) {
-    static int16_t cs[2][257][2];
-    static int made;
-    if (!made) {
-        for (int n = 0; n <= 256; n++) {
-            for (int h = 0; h < 2; h++) {
-                const double by = h ? 16384.0 : 32767.0, a = 6.283185307179586477 * n / 2048.0;
-                cs[h][n][0] = (int16_t)floor(by * cos(a) + 0.5), cs[h][n][1] = (int16_t)floor(by * sin(a) + 0.5);
-            }
+static int16_t g_twiddle_cs[2][257][2];
+static pthread_once_t g_twiddle_once = PTHREAD_ONCE_INIT;
+
+static void twiddle_once(void) {
+    for (int n = 0; n <= 256; n++) {
+        for (int h = 0; h < 2; h++) {
+            const double by = h ? 16384.0 : 32767.0, a = 6.283185307179586477 * n / 2048.0;
+            g_twiddle_cs[h][n][0] = (int16_t)floor(by * cos(a) + 0.5), g_twiddle_cs[h][n][1] = (int16_t)floor(by * sin(a) + 0.5);
         }
-        made = 1;
     }
+}
+
+static c16 twiddle(int k, int one) {
+    pthread_once(&g_twiddle_once, twiddle_once);
     k &= 2047;
     const int quarter = k / 512, in = k % 512, h = one == 16384;
-    const int16_t c = in <= 256 ? cs[h][in][0] : cs[h][512 - in][1], s = in <= 256 ? cs[h][in][1] : cs[h][512 - in][0];
+    const int16_t c = in <= 256 ? g_twiddle_cs[h][in][0] : g_twiddle_cs[h][512 - in][1], s = in <= 256 ? g_twiddle_cs[h][in][1] : g_twiddle_cs[h][512 - in][0];
     switch (quarter) {
     case 0: return (c16){ c, s };
     case 1: return (c16){ (int16_t)-s, c };

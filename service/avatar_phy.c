@@ -5,6 +5,7 @@
  */
 #include "avatar_phy.h"
 
+#include <pthread.h>
 #include <string.h>
 
 enum { PERIOD = 2047 };
@@ -55,12 +56,14 @@ static void make(avatar_phy *t) {
     for (int n = 0; n < 32767; n++) t->scramble[n] = n < 15 ? 1 : t->scramble[n - 14] ^ t->scramble[n - 15];
 }
 
+static avatar_phy g_phy;
+static pthread_once_t g_phy_once = PTHREAD_ONCE_INIT;
+
+static void phy_once(void) { make(&g_phy); }
+
 const avatar_phy *avatar_phy_get(void) {
-    static avatar_phy t;
-    static int made;
-    if (!made) make(&t);
-    made = 1;
-    return &t;
+    pthread_once(&g_phy_once, phy_once);
+    return &g_phy;
 }
 
 avatar_at avatar_bit_at(avatar_mod m, int word, int i) {

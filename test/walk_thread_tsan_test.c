@@ -1,9 +1,10 @@
 /*
  * walk_thread_tsan_test.c — exercise walk_feed's reader with concurrent receiver and stats polling.
  *
- * Built with -fsanitize=thread when available; a clean run means ThreadSanitizer reported no races.
- * The liveness checks show the simulator delivered windows through walk_feed and the consumer thread;
- * TSan is the race oracle on concurrent walk_feed_next/done/plan/stats against the reader thread.
+ * Built with -fsanitize=thread when available; a clean TSan build means ThreadSanitizer reported no races.
+ * Without TSan, the same concurrent pattern runs for a configured duration as a stress test.
+ * Liveness checks show windows through walk_feed, walk_link_window on the consumer thread, and
+ * walk_receiver_radio() on a second thread, plus concurrent walk_feed_next/done/plan/stats against the reader.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -215,7 +216,7 @@ static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
     (void)keyframe;
 }
 
-/* walk_record-style consumer: track/unpack only (no Avatar decode per window) so the USB reader is not starved. */
+/* Consumer like join/record: track windows while the feed reader runs (no per-window Avatar decode: that would starve USB). */
 static void *receiver_loop(void *arg) {
     (void)arg;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
@@ -231,7 +232,7 @@ static void *receiver_loop(void *arg) {
     return NULL;
 }
 
-/* Push IQ through the Avatar receiver while feed threads run (separate rx instance). */
+/* Avatar receiver on its own thread while feed threads run (same ops as join, concurrent with walk_feed). */
 static void *avatar_decode_loop(void *arg) {
     (void)arg;
     const walk_sink sink = { NULL, on_au, NULL, NULL };
@@ -342,6 +343,10 @@ int main(void) {
         g_vec = NULL;
     }
 
+#if defined(__SANITIZE_THREAD__)
     printf("walk_thread_tsan_test: OK (threads exercised; no TSan race reported)\n");
+#else
+    printf("walk_thread_tsan_test: OK (threads exercised under stress; TSan not used)\n");
+#endif
     return 0;
 }
