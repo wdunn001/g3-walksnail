@@ -602,9 +602,9 @@ int main(int argc, char **argv) {
     assert(walk_link_open(&g_link, WALK_F_ONE8, 0u, &g_fuzz_ops, &(walk_sink){ 0 }) == 0);
     g_link.use_dsp = 1;
 
-    regression_tail_seq_mismatch();
-    regression_block_past_room();
     walk_transfer_fuzz_hit_reset();
+    regression_tail_seq_mismatch();
+    regression_block_past_room(); /* the only case that overflows a window's room: counted below */
     coverage_deep_paths();
 
     static const uint64_t seeds[SEEDS] = { 0xa0761d6478bd642full, 0xe7037ed1a0b428dbull, 0x8ebcd6a0180bf6bbull };
