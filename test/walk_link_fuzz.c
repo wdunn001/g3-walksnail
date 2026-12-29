@@ -321,6 +321,16 @@ static void fuzz_parse_round_kind(unsigned kind) {
         (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_PAIR8, 0u, 0u, 1u, 50u, 2u, 2u, 1u, 0);
         return;
     }
+    if (kind == 18) {
+        const uint32_t chunks = 1u + rnd(4u);
+        const uint32_t seq0 = g_xfer_p.begun ? g_xfer_p.last_seq + 1u : rnd(64u);
+        const uint32_t at_hi = WALK_STREAM_WRAP - 1u - rnd(1024u);
+        const uint32_t seq1 = seq0 + 2u + rnd(8u);
+        const uint32_t at_lo = rnd(1024u);
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, rnd(256u), 0u, seq0, at_hi, chunks, chunks, rnd(100u), rnd(2u));
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, rnd(256u), 0u, seq1, at_lo, chunks, chunks, rnd(100u), rnd(2u));
+        return;
+    }
     const uint32_t format = rnd(16u);
     const uint32_t pick = rnd(256u);
     const uint32_t dsp_hi = rnd(0x10000u);
@@ -914,14 +924,17 @@ int main(int argc, char **argv) {
         walk_transfer_fuzz_hit_reset();
         g_block_whole_try = g_block_whole_ok = 0u;
         for (unsigned i = 0; i < 8u; i++) fuzz_link_lock_round();
-        const walk_transfer_fuzz_hit *base = walk_transfer_fuzz_hits();
+        const walk_transfer_fuzz_hit *base_p = walk_transfer_fuzz_hits();
+        assert(base_p);
+        const walk_transfer_fuzz_hit base = *base_p;
         for (unsigned r = 0; r < rounds; r++) {
-            if (rnd(12) == 0) fuzz_feed_round(r);
+            if (r == 0) fuzz_parse_round_kind(18);
+            else if (rnd(12) == 0) fuzz_feed_round(r);
             else fuzz_parse_round(r);
         }
         const walk_transfer_fuzz_hit *h = walk_transfer_fuzz_hits();
-        assert(h && base);
-        assert_random_deep_paths(h, base);
+        assert(h);
+        assert_random_deep_paths(h, &base);
         assert(g_block_whole_try > 0u && g_block_whole_ok == g_block_whole_try);
     }
 
