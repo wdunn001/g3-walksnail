@@ -755,7 +755,11 @@ void fpvos_video_captured(fpvos_video_out *v, uint64_t pts_us, uint64_t capture_
 int fpvos_video_panel_reset(void) {
     void *dev = NULL, *disp = NULL;
     uint32_t zero = 0;
-    if (hal_load_once(1) < 0 || H.device_open("/dev/dji_display", &zero, &dev) != 0 || H.display_open(dev, &disp, 0) != 0) return 1;
+    if (hal_load_once(1) < 0 || H.device_open("/dev/dji_display", &zero, &dev) != 0) return 1;
+    if (H.display_open(dev, &disp, 0) != 0) {
+        (void)H.device_close(dev);
+        return 1;
+    }
     const int r = panel_out_reset(g_hal_lib, disp);
     (void)H.display_close(dev, &disp);
     (void)H.device_close(dev);
@@ -916,6 +920,17 @@ static void free_ion_desc(void *desc, size_t mem_off) {
     free(desc);
 }
 
+static void free_extra_bufs(fpvos_video_out *v) {
+    for (int i = 0; i < N_BIG_BUFS; i++) {
+        free_ion_desc(v->big_frame[i], FRM_MEM);
+        v->big_frame[i] = NULL;
+    }
+    for (int i = 0; i < N_JOINED; i++) {
+        free_ion_desc(v->joined[i], FRM_MEM);
+        v->joined[i] = NULL;
+    }
+}
+
 static void decoder_pool_undo(vdec_pool_t *pool, uint32_t nstrm, uint32_t nframe) {
     for (uint32_t i = 0; i < nstrm; i++) {
         free_ion_desc(pool->strms[i], STRM_MEM);
@@ -1013,10 +1028,8 @@ static int decoder_run(fpvos_video_out *v, void *vdec, vdec_pool_t *pool, void *
         return -1;
     }
     for (uint32_t j = 0; j < pool->nframes; j++)
-        if (give_frame_to_vdec(v, pool->frames[j]) != 0) {
-            decoder_pool_undo(pool, pool->nstrm, pool->nframes);
-            return -1;
-        }
+        if (give_frame_to_vdec(v, pool->frames[j]) != 0)
+            return -1; /* decoder owns the pool after device_start; do not free it here */
     return 0;
 frame_fail:
     decoder_pool_undo(pool, pool->nstrm, i);
@@ -1394,7 +1407,17 @@ void fpvos_video_close(fpvos_video_out *v) {
     /* Note: VC8000D close/stop is avoided in-process if active (same as pcdisplay);
      * process exit reclaims ION/vdec handles cleanly. Its threads therefore still call back into
      * `v` until then: once a decoder was opened, `v` and its locks must stay. */
-    if (v->vdec || strip_decoders(v)) return;
+    if (v->vdec || strip_decoders(v)) {
+        if (!v->ret_started) free_extra_bufs(v);
+        return;
+    }
+    free_extra_bufs(v);
+    if (v->ion) {
+        uint32_t zero = 0;
+        (void)H.device_stop(v->ion, &zero);
+        (void)H.device_close(v->ion);
+        v->ion = NULL;
+    }
     pthread_cond_destroy(&v->ret_cv);
     pthread_cond_destroy(&v->strm_cv);
     pthread_cond_destroy(&v->big_cv);
