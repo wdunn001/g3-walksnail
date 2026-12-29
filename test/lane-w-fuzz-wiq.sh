@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane/q-w-fuzz-wiq: walk_file_* / walk_decode_file and tools/walkiq.py under ASan/UBSan. Run from repo root.
+# lane/q-w-fuzz-wiq: walk_file_* / walk_decode_file under ASan/UBSan; walkiq via python3 fuzz. Run from repo root.
 if [ -z "${BASH_VERSION:-}" ]; then exec /usr/bin/env bash "$0" "$@"; fi
 set -euo pipefail
 cd "$(dirname "$0")/.."

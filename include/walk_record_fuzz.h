@@ -23,6 +23,8 @@ typedef struct {
     unsigned decode_window;
     unsigned decode_slow;
     unsigned decode_picture;
+    unsigned decode_bursts;
+    unsigned decode_dsp;
     unsigned decode_eof;
     unsigned decode_read_err;
 } walk_record_fuzz_hit;

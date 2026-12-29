@@ -14,6 +14,7 @@ import numpy as np
 RATE, WRAP, CHUNK, LONGEST = 22400000, 22937600, 4096, 32
 BURST, START, LAG = 119296, 4096, 1024
 FORMATS = {0: ('quad8', 4, np.int8), 1: ('one16', 1, np.int16), 2: ('pair8', 2, np.int8), 3: ('one8', 1, np.int8)}
+_PICK_MAX = (1, 2, 2, 4)  # walk_plan_ok: pick must be below this for each format
 HEAD, TAIL, FILE = b'WIQH', b'WIQT', b'WIQF'
 
 
@@ -41,6 +42,9 @@ class Recording:
         gain = struct.unpack('<i', struct.pack('<I', w[5]))[0]
         self.khz, self.gain, self.follow = w[3], None if gain == 1000 else gain, bool(w[6])
         self.name, self.ants, self.kind = self.format(w[4], path)
+        pick = w[4] >> 8 & 0xff
+        if pick >= _PICK_MAX[w[4] & 0xff]:
+            raise ValueError('%s: antenna choice out of range' % path)
         self.numbers = self.antennas(w[4])
 
     @staticmethod
