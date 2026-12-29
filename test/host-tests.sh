@@ -70,4 +70,5 @@ rm -rf /tmp/walk_link && mkdir /tmp/walk_link
 timeout 600 /tmp/walk_link_test test/data/testsrc-1080p.h265 /tmp/walk_link
 $CC -O2 -no-pie $LINK test/walk_record_test.c -o /tmp/walk_record_test -lm -lpthread
 timeout 900 python3 test/walkiq_test.py /tmp/walk_record_test /tmp/avatar_iq_file
+bash test/lane-w-fuzz-wiq.sh
 echo ALL HOST TESTS OK
