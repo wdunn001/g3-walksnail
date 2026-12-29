@@ -176,6 +176,8 @@ static void test_session_radio_claim_busy(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, SIG_DFL);
+    alarm(120);
     assert(mkdtemp(g_sess_root));
     test_enlarge_create_fail();
     test_osd_link_failures();
