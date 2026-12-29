@@ -755,7 +755,11 @@ void fpvos_video_captured(fpvos_video_out *v, uint64_t pts_us, uint64_t capture_
 int fpvos_video_panel_reset(void) {
     void *dev = NULL, *disp = NULL;
     uint32_t zero = 0;
-    if (hal_load_once(1) < 0 || H.device_open("/dev/dji_display", &zero, &dev) != 0 || H.display_open(dev, &disp, 0) != 0) return 1;
+    if (hal_load_once(1) < 0 || H.device_open("/dev/dji_display", &zero, &dev) != 0) return 1;
+    if (H.display_open(dev, &disp, 0) != 0) {
+        (void)H.device_close(dev);
+        return 1;
+    }
     const int r = panel_out_reset(g_hal_lib, disp);
     (void)H.display_close(dev, &disp);
     (void)H.device_close(dev);
@@ -909,12 +913,45 @@ static int cb_error(void *user, int code) {
     return 0;
 }
 
+static void free_ion_desc(void *desc, size_t mem_off) {
+    if (!desc) return;
+    void *mem = PTR(desc, mem_off);
+    if (mem) (void)H.mem_free(mem);
+    free(desc);
+}
+
+static void free_extra_bufs(fpvos_video_out *v) {
+    for (int i = 0; i < N_BIG_BUFS; i++) {
+        free_ion_desc(v->big_frame[i], FRM_MEM);
+        v->big_frame[i] = NULL;
+    }
+    for (int i = 0; i < N_JOINED; i++) {
+        free_ion_desc(v->joined[i], FRM_MEM);
+        v->joined[i] = NULL;
+    }
+}
+
+static void decoder_pool_undo(vdec_pool_t *pool, uint32_t nstrm, uint32_t nframe) {
+    for (uint32_t i = 0; i < nstrm; i++) {
+        free_ion_desc(pool->strms[i], STRM_MEM);
+        pool->strms[i] = NULL;
+    }
+    for (uint32_t i = 0; i < nframe; i++) {
+        free_ion_desc(pool->frames[i], FRM_MEM);
+        pool->frames[i] = NULL;
+    }
+}
+
 /* An NV12 picture's description for the HAL, with memory of `size` bytes */
 static void *make_frame(fpvos_video_out *v, int w, int h, int stride, uint32_t size, void **va) {
     void *f = calloc(1, FRM_DESC_SZ);
-    if (!f || H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), size, 0x80, 0, 0) != 0 ||
-        H.mem_map(PTR(f, FRM_MEM), va) != 0 || !*va) {
+    if (!f) return NULL;
+    if (H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), size, 0x80, 0, 0) != 0) {
         free(f);
+        return NULL;
+    }
+    if (H.mem_map(PTR(f, FRM_MEM), va) != 0 || !*va) {
+        free_ion_desc(f, FRM_MEM);
         return NULL;
     }
     U32(f, FRM_FMT) = PIXFMT_NV12;
@@ -962,19 +999,24 @@ static void *decoder_open(const char *name, int codec, void *user, void *strm_em
 static int decoder_run(fpvos_video_out *v, void *vdec, vdec_pool_t *pool, void **strm_va, void **frame_va, int width, int height, int stride) {
     const long pg = sysconf(_SC_PAGESIZE);
     const uint32_t fsize = (uint32_t)align_up((stride * align_up(height, 16) * 3) / 2 + (int)pg, (int)pg);
-    for (uint32_t i = 0; i < pool->nstrm; i++) {
+    uint32_t i;
+    for (i = 0; i < pool->nstrm; i++) {
         void *s = calloc(1, STRM_DESC_SZ);
-        if (!s || H.mem_alloc(v->ion, (void **)((uint8_t *)s + STRM_MEM), STRM_BUF_SZ, 0x80, 0, 0) != 0 ||
-            H.mem_map(PTR(s, STRM_MEM), &strm_va[i]) != 0 || !strm_va[i]) {
+        if (!s) goto strm_fail;
+        if (H.mem_alloc(v->ion, (void **)((uint8_t *)s + STRM_MEM), STRM_BUF_SZ, 0x80, 0, 0) != 0) {
             free(s);
-            return -1;
+            goto strm_fail;
+        }
+        if (H.mem_map(PTR(s, STRM_MEM), &strm_va[i]) != 0 || !strm_va[i]) {
+            free_ion_desc(s, STRM_MEM);
+            goto strm_fail;
         }
         U32(s, STRM_W) = (uint32_t)width;
         U32(s, STRM_H) = (uint32_t)height;
         pool->strms[i] = s;
     }
-    for (uint32_t i = 0; i < pool->nframes; i++)
-        if (!(pool->frames[i] = make_frame(v, width, height, stride, fsize, &frame_va[i]))) return -1;
+    for (i = 0; i < pool->nframes; i++)
+        if (!(pool->frames[i] = make_frame(v, width, height, stride, fsize, &frame_va[i]))) goto frame_fail;
     vdec_start_cfg_t sc;
     memset(&sc, 0, sizeof sc);
     sc.pool = pool;
@@ -982,11 +1024,19 @@ static int decoder_run(fpvos_video_out *v, void *vdec, vdec_pool_t *pool, void *
     sc.no_reorder = 1u;
     if (H.device_start(vdec, &sc) != 0) {
         fprintf(stderr, "video_out: the decoder does not start\n");
+        decoder_pool_undo(pool, pool->nstrm, pool->nframes);
         return -1;
     }
-    for (uint32_t i = 0; i < pool->nframes; i++)
-        if (give_frame_to_vdec(v, pool->frames[i]) != 0) return -1;
+    for (uint32_t j = 0; j < pool->nframes; j++)
+        if (give_frame_to_vdec(v, pool->frames[j]) != 0)
+            return -1; /* decoder owns the pool after device_start; do not free it here */
     return 0;
+frame_fail:
+    decoder_pool_undo(pool, pool->nstrm, i);
+    return -1;
+strm_fail:
+    decoder_pool_undo(pool, i, 0);
+    return -1;
 }
 
 /* The decoder for whole pictures */
@@ -1357,7 +1407,17 @@ void fpvos_video_close(fpvos_video_out *v) {
     /* Note: VC8000D close/stop is avoided in-process if active (same as pcdisplay);
      * process exit reclaims ION/vdec handles cleanly. Its threads therefore still call back into
      * `v` until then: once a decoder was opened, `v` and its locks must stay. */
-    if (v->vdec || strip_decoders(v)) return;
+    if (v->vdec || strip_decoders(v)) {
+        if (!v->ret_started) free_extra_bufs(v);
+        return;
+    }
+    free_extra_bufs(v);
+    if (v->ion) {
+        uint32_t zero = 0;
+        (void)H.device_stop(v->ion, &zero);
+        (void)H.device_close(v->ion);
+        v->ion = NULL;
+    }
     pthread_cond_destroy(&v->ret_cv);
     pthread_cond_destroy(&v->strm_cv);
     pthread_cond_destroy(&v->big_cv);

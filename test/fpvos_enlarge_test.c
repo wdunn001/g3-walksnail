@@ -3,10 +3,13 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#define _DEFAULT_SOURCE
 #include <assert.h>
 #include <dlfcn.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "fpvos_enlarge.h"
 
@@ -44,6 +47,8 @@ int duss_hal_2d_draw(void *inst, void *param) {
 }
 
 int main(void) {
+    signal(SIGALRM, SIG_DFL);
+    alarm(120);
     void *self = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     assert(fpvos_enlarge_width(1280, 720) == 1920 && fpvos_enlarge_width(1536, 864) == 1920 && fpvos_enlarge_width(960, 720) == 1440 && fpvos_enlarge_width(1152, 864) == 1440);

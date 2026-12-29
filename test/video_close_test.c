@@ -32,7 +32,11 @@ static fpvos_video_out *opened(int helpers) {
     return v;
 }
 
+#include <signal.h>
+
 int main(void) {
+    signal(SIGALRM, SIG_DFL);
+    alarm(120);
     fpvos_video_out *hung = opened(1); /* one helper that never counts itself off: close waits 3 s for it */
     fpvos_video_close(hung);
     assert(!g_destroys && !g_closes);
