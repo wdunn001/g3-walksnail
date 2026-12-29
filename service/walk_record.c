@@ -219,7 +219,7 @@ int walk_decode_file(FILE *f, FILE *hevc, walk_decode_result *r) {
     }
     r->bursts = link.bursts;
     if (r->bursts > 0) RHIT(decode_bursts);
-    if (link.dsp_windows > 0) RHIT(decode_dsp);
+    if (link.dsp_words > 0) RHIT(decode_dsp);
     r->how = link.ops->dsp_how ? link.ops->dsp_how(link.rx) : 0u;
     r->mean_us = r->windows ? all / r->windows : 0;
     walk_link_close(&link);

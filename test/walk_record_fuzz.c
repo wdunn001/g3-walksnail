@@ -92,13 +92,29 @@ static void win_tail(walk_rec *t, uint32_t seq, uint32_t sent, uint32_t good, ui
     seal(t);
 }
 
-static void block_rec(walk_rec *b, uint32_t seq, uint32_t dsp, unsigned idx) {
+static uint64_t bit_mask(unsigned bits) {
+    return bits >= 64u ? ~0ull : bits ? ((1ull << bits) - 1ull) : 0ull;
+}
+
+static void block_rec(walk_rec *b, uint32_t seq, uint32_t dsp, unsigned idx, uint64_t good, uint32_t done, uint32_t flags) {
     memset(b, 0, sizeof *b);
     b->w[WALK_B_MAGIC] = WALK_BLOCK_MAGIC;
     b->w[WALK_B_SEQ] = seq;
-    b->w[WALK_B_WHAT] = idx | dsp << 8;
-    b->w[WALK_B_AT] = WALK_BEFORE_START;
-    b->w[WALK_B_METRIC] = 25000u;
+    b->w[WALK_B_WHAT] = idx | dsp << 8 | (flags & 0xfu) << 16;
+    b->w[WALK_B_GOOD] = (uint32_t)good;
+    b->w[WALK_B_GOOD_2] = (uint32_t)(good >> 32);
+    b->w[WALK_B_DONE] = done;
+    b->w[WALK_B_PASSES] = 100u + rnd(400u);
+    b->w[WALK_B_BEHIND] = (uint32_t)(int32_t)(-300 + (int)rnd(1800u));
+    b->w[WALK_B_AT] = (uint32_t)(int32_t)((int)WALK_BEFORE_START + (int)rnd(65u) - 32);
+    b->w[WALK_B_START] = (uint32_t)(int32_t)((int)WALK_BEFORE_START + (int)rnd(129u) - 64);
+    b->w[WALK_B_STEP] = (uint32_t)(int32_t)(1 + (int)rnd(9u) - 4);
+    b->w[WALK_B_UP] = 200u + rnd(800u);
+    const uint32_t dc_i = rnd(0x10000u);
+    const uint32_t dc_q = rnd(0x10000u);
+    b->w[WALK_B_DC] = dc_i | (dc_q << 16);
+    b->w[WALK_B_METRIC] = 10000u + rnd(50000u);
+    b->w[WALK_B_CYCLES] = 1000u + rnd(5000u);
     seal(b);
 }
 
@@ -142,8 +158,16 @@ static void append_window(blob *b, uint32_t format, uint32_t pick, uint32_t dsp,
         const uint32_t each = walk_dsp_bytes(dsp & 0xffu);
         if (each && each + sizeof(walk_rec) <= WALK_BLOCKS_MAX) {
             walk_rec br;
-            block_rec(&br, seq, dsp & 0xffu, (unsigned)rnd(4));
-            memset(block_tail, 0, each);
+            const unsigned pairs = 8u * (dsp & WALK_DSP_MOD);
+            const unsigned words = 2u * pairs;
+            const uint64_t g0 = (uint64_t)rnd(0x10000u);
+            const uint64_t g1 = (uint64_t)rnd(0x10000u);
+            const uint64_t g2 = (uint64_t)rnd(0x10000u);
+            const uint64_t good = bit_mask(words) & (g0 | (g1 << 16) | (g2 << 32));
+            const uint32_t done = (uint32_t)(bit_mask(pairs) & (uint64_t)rnd(1u << (pairs < 16u ? pairs : 16u)));
+            const uint32_t flags = (uint32_t)rnd(8u);
+            block_rec(&br, seq, dsp & 0xffu, (unsigned)rnd(4), good ? good : 1ull, done ? done : 1u, flags);
+            for (uint32_t i = 0; i < each; i++) block_tail[i] = rnd_byte();
             memcpy(block_tail + each, &br, sizeof br);
             block_bytes = (uint32_t)(each + sizeof br);
         }
@@ -197,14 +221,20 @@ static void reseal_at(blob *b, size_t off) {
 static void round_build(unsigned kind) {
     blob b = { 0 };
     if (kind < 4u) {
-        file_head_rec(&b, (uint32_t)kind, rnd(8), rnd(2));
+        const uint32_t pick = rnd(8);
+        const int follow = (int)rnd(2);
+        file_head_rec(&b, (uint32_t)kind, pick, follow);
     } else if (kind < 8u) {
-        file_head_rec(&b, WALK_F_COUNT + rnd(4), rnd(8), rnd(2));
+        const uint32_t format = WALK_F_COUNT + rnd(4);
+        const uint32_t pick = rnd(8);
+        const int follow = (int)rnd(2);
+        file_head_rec(&b, format, pick, follow);
     } else {
         const uint32_t fmt = rnd(6) == 0 ? WALK_F_COUNT + rnd(4) : (uint32_t)rnd(WALK_F_COUNT);
         const uint32_t pick = rnd(8);
         const uint32_t dsp = rnd(8) ? (uint32_t)(rnd(4) ? WALK_DSP_MOD : WALK_DSP_MOD | WALK_DSP_ONLY) : 0u;
-        file_head_rec(&b, fmt, pick, rnd(2));
+        const int follow = (int)rnd(2);
+        file_head_rec(&b, fmt, pick, follow);
         const unsigned wins = 1u + rnd(6);
         for (unsigned i = 0; i < wins; i++) {
             const uint32_t sent = 1u + rnd(WALK_CHUNKS_MAX + 3u);
@@ -213,8 +243,10 @@ static void round_build(unsigned kind) {
             const uint32_t win_pick = rnd(5) == 0 ? rnd(256) : pick;
             const uint32_t at = rnd(WALK_STREAM_WRAP);
             const uint32_t h_chunks = 1u + rnd(WALK_CHUNKS_MAX + 4u);
+            const unsigned bad_sum = (unsigned)rnd(5);
+            const unsigned short_body = rnd(6) == 0;
             const size_t head_off = b.len;
-            append_window(&b, win_fmt, win_pick, dsp, (uint32_t)i, at, h_chunks, sent, good, (size_t)i * 119296u, (unsigned)rnd(5), rnd(6) == 0);
+            append_window(&b, win_fmt, win_pick, dsp, (uint32_t)i, at, h_chunks, sent, good, (size_t)i * 119296u, bad_sum, short_body);
             if (rnd(4) == 0) {
                 walk_rec *wh = (walk_rec *)(b.buf + head_off);
                 wh->w[WALK_H_AT] = rnd(WALK_STREAM_WRAP);
@@ -225,7 +257,9 @@ static void round_build(unsigned kind) {
     }
     if (b.len >= sizeof(walk_rec) && rnd(5) == 0) {
         walk_rec *fh = (walk_rec *)b.buf;
-        fh->w[4] = rnd(16) | (rnd(256) << 8);
+        const uint32_t format = rnd(16);
+        const uint32_t pick = rnd(256);
+        fh->w[4] = format | (pick << 8);
         reseal_file(&b);
     }
     if (rnd(4) == 0) {
@@ -249,10 +283,20 @@ static void round_build(unsigned kind) {
 static void round_vector_decode(void) {
     blob b = { 0 };
     file_head_rec(&b, WALK_F_ONE8, 0u, 0);
-    append_window(&b, WALK_F_ONE8, 0u, 0u, 0u, 50000u, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, WALK_BEFORE_START * 2u, 0u, 0u);
+    append_window(&b, WALK_F_ONE8, 0u, 0u, 0u, 50000u, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, WALK_BURST_CHUNKS, WALK_BURST - WALK_BEFORE_START, 0u, 0u);
     walk_decode_result r;
     fuzz_decode_blob(&b, &r);
-    assert(r.windows >= 1u && r.bursts >= 1u && "vector window must decode at least one burst");
+    assert(r.windows >= 1u && r.bursts >= 1u && r.how != 0u && "vector window must decode at least one burst");
+    free(b.buf);
+}
+
+static void round_dsp_only_decode(void) {
+    blob b = { 0 };
+    file_head_rec(&b, WALK_F_ONE8, 0u, 0);
+    append_window(&b, WALK_F_ONE8, 0u, WALK_DSP_MOD | WALK_DSP_ONLY, 0u, 42000u, 1u, 1u, 1u, 0u, 0u, 0u);
+    walk_decode_result r;
+    fuzz_decode_blob(&b, &r);
+    assert(r.windows >= 1u && "dsp-only window must be read");
     free(b.buf);
 }
 
@@ -330,6 +374,7 @@ int main(int argc, char **argv) {
     static const uint64_t seeds[SEEDS] = { 0x243f6a8885a308d3ull, 0x13198a2e03707344ull, 0xa4093822299f31d0ull };
     for (unsigned s = 0; s < SEEDS; s++) {
         g_s = seeds[s];
+        round_dsp_only_decode();
         for (unsigned r = 0; r < rounds; r++) {
             if ((r & 31u) == 0u) round_vector_decode();
             if ((r & 63u) == 17u) round_bad_file_version();

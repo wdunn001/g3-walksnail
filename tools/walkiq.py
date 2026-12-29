@@ -72,6 +72,11 @@ class Recording:
                 if t is None:
                     raise ValueError(what + ': the file ends within it')
                 _, ants, kind = self.format(h[4], what)
+                pick = h[4] >> 8 & 0xff
+                if pick >= _PICK_MAX[h[4] & 0xff]:
+                    raise ValueError(what + ': antenna choice out of range')
+                if self.antennas(h[4]) != self.numbers:
+                    raise ValueError(what + ': antenna layout does not match the file header')
                 if t[2] > LONGEST or t[3] > t[2]:
                     raise ValueError(what + ': impossible lengths')
                 size = t[2] * CHUNK * ants * 2 * np.dtype(kind).itemsize
