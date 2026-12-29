@@ -16,6 +16,13 @@
 
 #include "walk_bridge.h"
 
+#ifdef WALK_TRANSFER_FUZZ_COUNTERS
+extern walk_transfer_fuzz_hit g_fuzz_hit;
+#define FEED_HIT(F) (g_fuzz_hit.F++)
+#else
+#define FEED_HIT(F) ((void)0)
+#endif
+
 #define QUIET_MS    30      /* nothing came for so long: what an earlier user left behind is gone */
 #define CLEAN_MS    500
 #define ANSWER_MS   500     /* the radio looks at timer and ring for 16 ms first */
@@ -60,11 +67,13 @@ static void *reader(void *arg) {
             const uint32_t skipped = f->now->head.w[WALK_H_SKIPPED];
             if (skipped > f->skipped) f->skipped = skipped;
             if (f->idles) {
+                FEED_HIT(feed_whole);
                 f->full[(f->first + f->fulls++) % f->n] = f->now;
                 if (f->fulls > f->most) f->most = f->fulls;
                 f->now = f->idle[--f->idles];
                 pthread_cond_signal(&f->some);
             } else {
+                FEED_HIT(feed_dropped);
                 f->dropped++; /* the next one goes where this one was */
             }
         }
@@ -73,6 +82,7 @@ static void *reader(void *arg) {
         const int over = n < 0 || f->parser.ended || (end && mono_ms() > end);
         if (over) {
             f->over = 1;
+            FEED_HIT(feed_reader_end);
             pthread_cond_broadcast(&f->some);
         }
         pthread_mutex_unlock(&f->lock);
@@ -94,23 +104,38 @@ static void take_down(walk_feed *f) {
 static int begin(walk_feed *f, const walk_plan *plan, uint32_t *status) {
     const uint8_t *data;
     /* An earlier user may have died with the stream running */
-    if (say(f, WALK_OP_STOP, NULL) != 0) return -1;
+    if (say(f, WALK_OP_STOP, NULL) != 0) {
+        FEED_HIT(feed_begin_fail);
+        return -1;
+    }
     const int64_t clean = mono_ms() + CLEAN_MS;
     for (int64_t quiet = mono_ms() + QUIET_MS; mono_ms() < quiet;) {
         const int n = f->port.read(f->port.ctx, &data, QUIET_MS);
-        if (n < 0 || mono_ms() > clean) return -1;
+        if (n < 0 || mono_ms() > clean) {
+            FEED_HIT(feed_begin_fail);
+            return -1;
+        }
         if (n > 0) quiet = mono_ms() + QUIET_MS;
     }
-    if (say(f, WALK_OP_START, plan) != 0) return -1;
+    if (say(f, WALK_OP_START, plan) != 0) {
+        FEED_HIT(feed_begin_fail);
+        return -1;
+    }
     for (const int64_t end = mono_ms() + ANSWER_MS; mono_ms() < end;) {
         const int n = f->port.read(f->port.ctx, &data, 20);
-        if (n < 0) return -1;
+        if (n < 0) {
+            FEED_HIT(feed_begin_fail);
+            return -1;
+        }
         if (n > 0) (void)walk_parse(&f->parser, f->now, data, (size_t)n);
         if (!f->parser.ended) continue;
         f->parser.ended = 0; /* this one was the beginning */
         *status = f->parser.status;
+        if (f->parser.status) FEED_HIT(feed_begin_fail);
+        else FEED_HIT(feed_begin_ok);
         return f->parser.status ? -1 : 0;
     }
+    FEED_HIT(feed_begin_fail);
     return -1;
 }
 

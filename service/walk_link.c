@@ -13,6 +13,16 @@
 
 _Static_assert(WALK_BURST == AVATAR_BURST && WALK_STREAM_HZ == AVATAR_RATE_HZ, "the same burst");
 
+#ifdef WALK_TRANSFER_FUZZ_COUNTERS
+walk_transfer_fuzz_hit g_fuzz_hit;
+
+void walk_transfer_fuzz_hit_reset(void) { memset(&g_fuzz_hit, 0, sizeof g_fuzz_hit); }
+const walk_transfer_fuzz_hit *walk_transfer_fuzz_hits(void) { return &g_fuzz_hit; }
+#define HIT(F) (g_fuzz_hit.F++)
+#else
+#define HIT(F) ((void)0)
+#endif
+
 /* ---- transfers to windows ---- */
 
 static int complete(walk_parser *p, walk_window *w) {
@@ -20,12 +30,17 @@ static int complete(walk_parser *p, walk_window *w) {
     const uint32_t sent = w->tail.w[WALK_T_SENT], good = w->tail.w[WALK_T_GOOD], blocks = w->tail.w[WALK_T_DSP] & 0xffffu;
     p->open = 0;
     if (w->tail.w[WALK_T_SEQ] != w->head.w[WALK_H_SEQ] || sent > w->head.w[WALK_H_CHUNKS] || good > sent || w->bytes != (size_t)sent * bytes + blocks) {
+        HIT(complete_broken);
         p->broken++;
         return 0;
     }
     const uint32_t at = w->head.w[WALK_H_AT], seq = w->head.w[WALK_H_SEQ];
     if (p->begun) {
-        if (at < p->last_at && walk_diff(at, p->last_at) > 0) p->turns++;
+        if (at < p->last_at && walk_diff(at, p->last_at) > 0) {
+            HIT(complete_turns);
+            p->turns++;
+        }
+        if (seq > p->last_seq + 1u) HIT(complete_lost);
         p->lost += seq - p->last_seq - 1u;
     }
     p->begun = 1;
@@ -36,7 +51,9 @@ static int complete(walk_parser *p, walk_window *w) {
     w->chunks = good;
     w->blocks = blocks;
     p->windows++;
+    if (good < w->head.w[WALK_H_CHUNKS] && !(w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY)) HIT(complete_cut);
     p->cut += good < w->head.w[WALK_H_CHUNKS] && !(w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY);
+    HIT(complete_ok);
     return 1;
 }
 
@@ -47,6 +64,7 @@ int walk_parse(walk_parser *p, walk_window *w, const uint8_t *data, size_t n) {
         uint32_t a[4];
         memcpy(a, data, sizeof a);
         if (a[0] == FPVS_MAGIC && a[1] == FPVS_CMD_STREAM) {
+            HIT(parse_stream_end);
             p->ended = 1;
             p->status = a[2];
         }
@@ -54,30 +72,45 @@ int walk_parse(walk_parser *p, walk_window *w, const uint8_t *data, size_t n) {
     }
     const size_t body = over == WALK_REC_BYTES ? n - WALK_REC_BYTES : n;
     if (body) {
-        if (!p->open) return 0; /* what is left of one that was given up */
+        if (!p->open) {
+            HIT(parse_body_no_open);
+            return 0; /* what is left of one that was given up */
+        }
         if (w->bytes + body > w->room || (over && over != WALK_REC_BYTES)) {
+            if (w->bytes + body > w->room) HIT(parse_overflow);
+            else HIT(parse_bad_over);
             p->open = 0;
             p->broken++;
             return 0;
         }
+        HIT(parse_body);
         memcpy(w->data + w->bytes, data, body);
         w->bytes += body;
     }
-    if (over != WALK_REC_BYTES) return 0;
+    if (over != WALK_REC_BYTES) {
+        if (n) HIT(parse_partial);
+        return 0;
+    }
     memcpy(&r, data + body, sizeof r);
     if (walk_rec_ok(&r, WALK_TAIL_MAGIC) && p->open) {
         w->tail = r;
+        HIT(parse_tail);
         return complete(p, w);
     }
     if (walk_rec_ok(&r, WALK_BLOCK_MAGIC) && p->open && w->bytes + sizeof r <= w->room) {
+        HIT(parse_block);
         memcpy(w->data + w->bytes, &r, sizeof r);
         w->bytes += sizeof r;
         return 0;
     }
-    if (p->open) p->broken++;
+    if (p->open) {
+        HIT(parse_bad_rec);
+        p->broken++;
+    }
     p->open = 0;
     if (!body && walk_rec_ok(&r, WALK_HEAD_MAGIC) && r.w[WALK_H_CHUNKS] - 1u < WALK_CHUNKS_MAX && r.w[WALK_H_AT] < WALK_STREAM_WRAP &&
         (r.w[WALK_H_FORMAT] & 0xffu) < WALK_F_COUNT) {
+        HIT(parse_head);
         w->head = r;
         w->bytes = 0;
         w->chunks = 0;
@@ -91,11 +124,18 @@ const uint8_t *walk_block_next(const walk_window *w, size_t *at, walk_rec *rec) 
     const size_t samples = w->bytes - w->blocks;
     /* the length of a block is in its record, which is behind it: 8, 16 or 24 pairs, all blocks of a window alike */
     const uint32_t each = walk_dsp_bytes(w->head.w[WALK_H_FORMAT] >> 16 & 0xffu);
-    if (!each || *at + each + sizeof *rec > w->blocks) return NULL;
+    if (!each || *at + each + sizeof *rec > w->blocks) {
+        HIT(block_next_fail);
+        return NULL;
+    }
     const uint8_t *p = w->data + samples + *at;
     memcpy(rec, p + each, sizeof *rec);
-    if (!walk_rec_ok(rec, WALK_BLOCK_MAGIC) || (rec->w[WALK_B_WHAT] >> 8 & 0xffu) != (w->head.w[WALK_H_FORMAT] >> 16 & 0xffu) || (rec->w[WALK_B_WHAT] & 0xffu) > 3u) return NULL;
+    if (!walk_rec_ok(rec, WALK_BLOCK_MAGIC) || (rec->w[WALK_B_WHAT] >> 8 & 0xffu) != (w->head.w[WALK_H_FORMAT] >> 16 & 0xffu) || (rec->w[WALK_B_WHAT] & 0xffu) > 3u) {
+        HIT(block_next_fail);
+        return NULL;
+    }
     *at += each + sizeof *rec;
+    HIT(block_next_ok);
     return p;
 }
 
@@ -211,10 +251,15 @@ int walk_link_window(walk_link *l, const walk_window *w) {
     const int ants = (int)walk_format_ants(format), n = (int)(w->chunks * WALK_CHUNK);
     const uint32_t at = w->head.w[WALK_H_AT];
     if (ants > 1 && !l->x[ants - 1]) return 0;
+    HIT(link_window);
     l->windows++;
     l->dsp_state = (int)(w->tail.w[WALK_T_DSP] >> 16);
-    if (w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY) return dsp_window(l, w);
+    if (w->head.w[WALK_H_FORMAT] >> 16 & WALK_DSP_ONLY) {
+        HIT(link_dsp_only);
+        return dsp_window(l, w);
+    }
     int from = 0, to = 0, changed = 0;
+    HIT(link_unpack);
     for (int a = 0; a < ants; a++) walk_unpack(w, (uint32_t)a, l->x[a]);
     if (l->follow) walk_track_where(&l->track, at, (uint32_t)n, &from, &to);
     else to = n - 8192;
@@ -228,13 +273,16 @@ int walk_link_window(walk_link *l, const walk_window *w) {
     for (int a = 0; a < ants; a++) {
         const walk_iq iq = { .iq = &l->x[a]->i, .samples = (size_t)n, .rate_hz = WALK_STREAM_HZ, .tick = tick, .seq = l->seq,
                              .antenna = (uint8_t)walk_format_ant(format, pick, (uint32_t)a) };
+        HIT(link_push_iq);
         (void)l->ops->push_iq(l->rx, &iq);
     }
     l->seq++;
     if (l->use_dsp && l->follow && l->start >= 0 && walk_track_locked(&l->track) && !walk_plan_dsp(l->track.plan.pick) && l->ops->dsp_how &&
         l->dsp_state != WALK_DSP_IS_ABSENT && l->dsp_state != WALK_DSP_IS_DEAD) {
+        HIT(link_dsp_try);
         const uint32_t how = l->ops->dsp_how(l->rx);
         if (how) {
+            HIT(link_dsp_switch);
             l->track.plan.pick |= (how | WALK_DSP_ANT(best_antenna(l, format, pick, n)) | WALK_DSP_ONLY) << 8;
             l->track.plan.id++;
             l->dsp_bad = 0;
