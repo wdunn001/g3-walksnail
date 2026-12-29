@@ -1,0 +1,264 @@
+/*
+ * walk_thread_tsan_test.c — feed reader thread vs join-style receiver and stats threads (TSan or stress).
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include "walk_radio_sim.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "avatar_phy.h"
+#include "walk_feed.h"
+#include "walk_link.h"
+#include "walk_receiver.h"
+
+enum { PERIOD = 160452, BURST = 119296, DEEP = 256, WANT = 24u };
+
+static int8_t *g_vec;
+static int g_format;
+static volatile uint64_t g_begin;
+static volatile int g_go;
+
+static uint8_t byte_of(uint64_t sample, unsigned k) {
+    uint64_t z = (sample % WALK_STREAM_WRAP * 8u + k) * 0x9e3779b97f4a7c15ull;
+    z = (z ^ z >> 29) * 0xbf58476d1ce4e5b9ull;
+    return (uint8_t)(z >> 40);
+}
+
+static void air(uint64_t sample, uint32_t n, uint8_t (*out)[8]) {
+    if (g_go == 1) g_begin = sample + 450000u, g_go = 2;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint64_t s = sample + i;
+        const uint64_t at = g_go && s >= g_begin ? (s - g_begin) % PERIOD : PERIOD;
+        for (unsigned a = 0; a < 4u; a++)
+            for (unsigned c = 0; c < 2u; c++) out[i][2u * a + c] = byte_of(s + i, 2u * a + c);
+        if (at < BURST) {
+            const int8_t *v = g_vec + 2 * at;
+            for (unsigned a = 0; a < 4u; a++)
+                for (unsigned c = 0; c < 2u; c++) out[i][2u * a + c] = (uint8_t)v[c];
+        }
+        if (g_format == WALK_F_ONE16) {
+            int16_t w[4];
+            for (unsigned k = 0; k < 4u; k++) w[k] = (int16_t)((int8_t)out[i][k] * 16);
+            memcpy(out[i], w, 8);
+        }
+    }
+}
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t moved;
+    struct { uint8_t data[32768]; size_t n; } q[DEEP];
+    unsigned first, n;
+    int over;
+    pthread_t thread;
+} g_bus = { .lock = PTHREAD_MUTEX_INITIALIZER, .moved = PTHREAD_COND_INITIALIZER };
+
+static void host(const uint8_t *data, size_t n) {
+    pthread_mutex_lock(&g_bus.lock);
+    while (g_bus.n == DEEP && !g_bus.over) pthread_cond_wait(&g_bus.moved, &g_bus.lock);
+    if (!g_bus.over) {
+        const unsigned i = (g_bus.first + g_bus.n++) % DEEP;
+        memcpy(g_bus.q[i].data, data, n);
+        g_bus.q[i].n = n;
+    }
+    if (g_bus.over) g_sim.end = 0;
+    pthread_cond_broadcast(&g_bus.moved);
+    pthread_mutex_unlock(&g_bus.lock);
+}
+
+static uint8_t g_word[256];
+static uint32_t g_word_len;
+
+static void ears(void) {
+    pthread_mutex_lock(&g_bus.lock);
+    if (g_word_len && !g_sim.out_len) {
+        sim_send_out(g_word, g_word_len);
+        const uint32_t *w = (const uint32_t *)(const void *)g_word;
+        if (w[2] == WALK_OP_START) g_go = 1;
+        g_word_len = 0;
+        pthread_cond_broadcast(&g_bus.moved);
+    }
+    if (g_bus.over) g_sim.end = 0;
+    pthread_mutex_unlock(&g_bus.lock);
+    g_sim.wake_at = g_sim.now + 200u;
+    g_sim.wake = ears;
+}
+
+static void *radio(void *arg) {
+    (void)arg;
+    ears();
+    sim_run(1ull << 40);
+    return NULL;
+}
+
+static int port_read(void *ctx, const uint8_t **data, int ms) {
+    (void)ctx;
+    static uint8_t now[32768];
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += ms * 1000000L;
+    t.tv_sec += t.tv_nsec / 1000000000L;
+    t.tv_nsec %= 1000000000L;
+    int got = 0;
+    pthread_mutex_lock(&g_bus.lock);
+    while (!g_bus.n && !pthread_cond_timedwait(&g_bus.moved, &g_bus.lock, &t)) { }
+    if (g_bus.n) {
+        got = (int)g_bus.q[g_bus.first].n;
+        memcpy(now, g_bus.q[g_bus.first].data, (size_t)got);
+        g_bus.first = (g_bus.first + 1u) % DEEP;
+        g_bus.n--;
+        pthread_cond_broadcast(&g_bus.moved);
+    }
+    pthread_mutex_unlock(&g_bus.lock);
+    *data = now;
+    return got;
+}
+
+static int port_write(void *ctx, const void *data, size_t n) {
+    (void)ctx;
+    pthread_mutex_lock(&g_bus.lock);
+    while (g_word_len) pthread_cond_wait(&g_bus.moved, &g_bus.lock);
+    memcpy(g_word, data, n);
+    g_word_len = (uint32_t)n;
+    pthread_mutex_unlock(&g_bus.lock);
+    return 0;
+}
+
+static void port_close(void *ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_bus.lock);
+    g_bus.over = 1;
+    pthread_cond_broadcast(&g_bus.moved);
+    pthread_mutex_unlock(&g_bus.lock);
+    pthread_join(g_bus.thread, NULL);
+}
+
+static walk_feed *g_feed;
+static _Atomic unsigned g_threads_stop;
+static _Atomic unsigned g_link_windows;
+static pthread_mutex_t g_sink_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic unsigned g_sink_units;
+
+static void on_au(void *ctx, const uint8_t *au, size_t len, int keyframe) {
+    (void)ctx;
+    (void)au;
+    (void)len;
+    (void)keyframe;
+    pthread_mutex_lock(&g_sink_mu);
+    g_sink_units++;
+    pthread_mutex_unlock(&g_sink_mu);
+}
+
+static void *receiver_loop(void *arg) {
+    (void)arg;
+    const walk_sink sink = { NULL, on_au, NULL, NULL };
+    walk_link link;
+    assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
+    link.use_dsp = 0;
+    walk_plan plan = link.track.plan;
+    while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
+        walk_window *w = walk_feed_next(g_feed, 15);
+        if (w) {
+            const int changed = walk_link_window(&link, w);
+            atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
+            walk_feed_done(g_feed, w);
+            if (changed && walk_plan_ok(&link.track.plan) && link.track.plan.id != plan.id) {
+                plan = link.track.plan;
+                (void)walk_feed_plan(g_feed, &plan);
+            }
+        }
+    }
+    walk_link_close(&link);
+    return NULL;
+}
+
+static void *stats_loop(void *arg) {
+    (void)arg;
+    walk_feed_stats last = { 0 };
+    while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
+        walk_feed_stats s;
+        walk_feed_stats_get(g_feed, &s);
+        if (s.windows >= last.windows) last = s;
+        usleep(250);
+    }
+    return NULL;
+}
+
+static void bus_reset(void) {
+    g_bus.first = 0u;
+    g_bus.n = 0u;
+    g_bus.over = 0;
+    g_word_len = 0u;
+    g_go = 0;
+}
+
+static void run_once(unsigned ms) {
+    g_format = WALK_F_ONE8;
+    g_begin = 0;
+    bus_reset();
+
+    sim_init(1ull * WALK_STREAM_WRAP - 200000u, 999u, air, host);
+    assert(!pthread_create(&g_bus.thread, NULL, radio, NULL));
+
+    const walk_plan plan = { .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = PERIOD, .chunks = 31u };
+    const walk_port port = { NULL, port_read, port_write, port_close };
+    uint32_t status = 0u;
+    g_feed = walk_feed_open(&port, &plan, 4u, &status);
+    assert(g_feed && !status);
+
+    atomic_store_explicit(&g_threads_stop, 0u, memory_order_release);
+    atomic_store_explicit(&g_link_windows, 0u, memory_order_release);
+    atomic_store_explicit(&g_sink_units, 0u, memory_order_release);
+
+    pthread_t recv, stats;
+    assert(pthread_create(&recv, NULL, receiver_loop, NULL) == 0);
+    assert(pthread_create(&stats, NULL, stats_loop, NULL) == 0);
+
+    const uint64_t end = (uint64_t)ms * 1000u;
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        usleep(50000);
+        struct timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        const uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec) / 1000u;
+        if (us >= end || atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT) break;
+    }
+
+    atomic_store_explicit(&g_threads_stop, 1u, memory_order_release);
+    pthread_join(recv, NULL);
+    pthread_join(stats, NULL);
+
+    walk_feed_stats fin;
+    walk_feed_stats_get(g_feed, &fin);
+    walk_feed_close(g_feed);
+    g_feed = NULL;
+
+    assert(atomic_load_explicit(&g_link_windows, memory_order_acquire) >= WANT / 2u);
+    assert(fin.windows >= WANT / 2u);
+    (void)g_sink_units;
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    (void)avatar_phy_get();
+
+    const unsigned ms = getenv("WALK_TSAN_MS") ? (unsigned)atoi(getenv("WALK_TSAN_MS")) : 4000u;
+    const unsigned stress = getenv("WALK_TSAN_STRESS") ? (unsigned)atoi(getenv("WALK_TSAN_STRESS")) : 1u;
+    for (unsigned r = 0; r < stress; r++) {
+        g_vec = malloc((size_t)(2 * BURST));
+        assert(g_vec);
+        memset(g_vec, 0, (size_t)(2 * BURST));
+        run_once(ms);
+        free(g_vec);
+        g_vec = NULL;
+    }
+
+    printf("walk_thread_tsan_test: OK\n");
+    return 0;
+}
