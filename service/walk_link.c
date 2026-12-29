@@ -231,7 +231,7 @@ static int dsp_window(walk_link *l, const walk_window *w) {
     return changed;
 }
 
-/* Headers are not checked for a valid pick; keep antenna indices in range for unpack and DSP shifts. */
+/* Headers are not checked for a valid pick; clamp before walk_format_ant and WALK_DSP_ANT shifts. */
 static uint32_t header_pick(uint32_t format, uint32_t pick) {
     static const uint8_t picks[WALK_F_COUNT] = { 1, 2, 2, 4 };
     pick = walk_plan_pick(pick);
