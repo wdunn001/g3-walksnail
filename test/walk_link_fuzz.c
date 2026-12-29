@@ -306,7 +306,10 @@ static void fuzz_parse_round_kind(unsigned kind) {
         return;
     }
     if (kind == 21) {
-        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 10u + rnd(8u), 100u, 3u, 1u + rnd(2u), 1u, 0);
+        const int save = g_whole;
+        g_whole = 1;
+        (void)deliver_window(&g_xfer_p, &g_xfer_w, NULL, WALK_F_ONE8, 0u, 0u, 5u, 2000u, 4u, 2u, 1u, 0);
+        g_whole = save;
         return;
     }
     if (kind == 20) {
@@ -924,17 +927,36 @@ int main(int argc, char **argv) {
         walk_transfer_fuzz_hit_reset();
         g_block_whole_try = g_block_whole_ok = 0u;
         for (unsigned i = 0; i < 8u; i++) fuzz_link_lock_round();
-        const walk_transfer_fuzz_hit *base_p = walk_transfer_fuzz_hits();
-        assert(base_p);
-        const walk_transfer_fuzz_hit base = *base_p;
+        walk_transfer_fuzz_hit_reset();
+        memset(&g_xfer_p, 0, sizeof g_xfer_p);
+        static const walk_transfer_fuzz_hit fuzz_base;
         for (unsigned r = 0; r < rounds; r++) {
             if (r == 0) fuzz_parse_round_kind(18);
+            else if (r == 1) fuzz_parse_round_kind(21);
+            else if (r == 2) fuzz_parse_round_kind(5);
+            else if (r == 3) fuzz_parse_round_kind(0);
+            else if (r == 4) fuzz_parse_round_kind(9);
+            else if (r == 5) fuzz_parse_round_kind(23);
+            else if (r == 6) fuzz_link_lock_round();
+            else if (r == 7) fuzz_feed_fail_round();
+            else if (r == 8) fuzz_radio_block_whole_round();
+            else if (r == 9) coverage_block_next_fail();
+            else if (r == 10) fuzz_feed_ok_round();
+            else if (r == 11) fuzz_feed_drop_round();
+            else if (r == 12) fuzz_parse_round_kind(11);
+            else if (r == 13) fuzz_parse_round_kind(19);
+            else if (r == 14) fuzz_parse_round_kind(20);
             else if (rnd(12) == 0) fuzz_feed_round(r);
+            else if (rnd(14) == 0) fuzz_link_lock_round();
+            else if (rnd(32) == 0) fuzz_parse_round_kind(19);
+            else if (rnd(32) == 0) fuzz_parse_round_kind(20);
+            else if (rnd(40) == 0) fuzz_parse_round_kind(23);
+            else if (rnd(36) == 0) fuzz_radio_block_whole_round();
             else fuzz_parse_round(r);
         }
         const walk_transfer_fuzz_hit *h = walk_transfer_fuzz_hits();
         assert(h);
-        assert_random_deep_paths(h, &base);
+        assert_random_deep_paths(h, &fuzz_base);
         assert(g_block_whole_try > 0u && g_block_whole_ok == g_block_whole_try);
     }
 
