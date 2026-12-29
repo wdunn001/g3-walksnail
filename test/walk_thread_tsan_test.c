@@ -226,17 +226,13 @@ static void *receiver_loop(void *arg) {
     assert(!walk_link_open(&link, (uint32_t)WALK_F_ONE8, 1u, walk_receiver_radio(), &sink));
     link.follow = 1;
     link.use_dsp = 0;
-    walk_plan plan = link.track.plan;
     while (!atomic_load_explicit(&g_threads_stop, memory_order_acquire)) {
         walk_window *w = walk_feed_next(g_feed, 15);
         if (w) {
             const int changed = walk_link_window(&link, w);
             atomic_fetch_add_explicit(&g_link_windows, 1u, memory_order_relaxed);
             walk_feed_done(g_feed, w);
-            if (changed && walk_plan_ok(&link.track.plan) && link.track.plan.id != plan.id) {
-                plan = link.track.plan;
-                (void)walk_feed_plan(g_feed, &plan);
-            }
+            if (changed) (void)walk_feed_plan(g_feed, &link.track.plan);
         }
     }
     walk_link_close(&link);
@@ -271,9 +267,10 @@ static void run_once(unsigned ms) {
     sim_init(1ull * WALK_STREAM_WRAP - 200000u, 999u, air, host);
     assert(!pthread_create(&g_bus.thread, NULL, radio, NULL));
 
-    const walk_plan plan = { .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = 8u * WALK_CHUNK, .chunks = 8u };
     const walk_port port = { NULL, port_read, port_write, port_close };
     uint32_t status = 0u;
+    /* walk_track_init's search() leaves plan.id at 1; stream headers must match what walk_link_window expects. */
+    const walk_plan plan = { .id = 1u, .format = WALK_F_ONE8, .pick = 1u, .at = WALK_AT_NOW, .period = 8u * WALK_CHUNK, .chunks = 8u };
     g_feed = walk_feed_open(&port, &plan, 60u, &status);
     assert(g_feed && !status);
 
