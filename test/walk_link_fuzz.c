@@ -222,12 +222,13 @@ static void fuzz_radio_block_whole_round(void) {
     walk_rec h, t, b;
     const uint32_t dsp = WALK_DSP_MOD;
     const uint32_t each = walk_dsp_bytes(dsp);
-    const uint32_t seq = rnd(0x10000u);
-    const uint32_t at = rnd(WALK_STREAM_WRAP);
+    const uint32_t seq = 11u + rnd(8u);
+    const uint32_t at = 20000u + rnd(1024u);
     memset(&g_xfer_p, 0, sizeof g_xfer_p);
+    g_xfer_w.bytes = g_xfer_w.chunks = g_xfer_w.blocks = 0u;
     const int save_whole = g_whole;
     g_whole = 1;
-    head_rec(&h, WALK_F_ONE8, rnd(256), dsp, seq, at, 1u, rnd(100u));
+    head_rec(&h, WALK_F_ONE8, 0u, dsp, seq, at, 1u, 1u);
     const size_t sample_n = WALK_CHUNK * 2u;
     const size_t block_n = (size_t)each + sizeof b;
     uint8_t *samples = calloc(1, sample_n);
@@ -236,22 +237,21 @@ static void fuzz_radio_block_whole_round(void) {
     fill_iq(samples, sample_n);
     memset(block, 0, each);
     block_rec(&b, seq, dsp, rnd(4u));
-    if (rnd(4u) == 0) flip_rec_bytes(&b);
     memcpy(block + each, &b, sizeof b);
     tail_rec(&t, seq, 1u, 1u, (uint32_t)block_n, WALK_DSP_IS_ON);
     uint8_t xfb[WALK_REC_BYTES];
     push_xfer(&g_xfer_p, &g_xfer_w, xfb, pack_record_xfer(xfb, sizeof xfb, &h, NULL, 0));
     push_xfer(&g_xfer_p, &g_xfer_w, samples, sample_n);
-    const int whole = push_xfer(&g_xfer_p, &g_xfer_w, block, block_n) |
-                      push_xfer(&g_xfer_p, &g_xfer_w, xfb, pack_record_xfer(xfb, sizeof xfb, &t, NULL, 0));
+    push_xfer(&g_xfer_p, &g_xfer_w, block, block_n);
+    assert(g_xfer_p.open);
+    const int whole = push_xfer(&g_xfer_p, &g_xfer_w, xfb, pack_record_xfer(xfb, sizeof xfb, &t, NULL, 0));
+    assert(whole);
     g_block_whole_try++;
-    if (whole) {
-        g_block_whole_ok++;
-        size_t bat = 0;
-        walk_rec br;
-        while (walk_block_next(&g_xfer_w, &bat, &br) != NULL) (void)br;
-        if (rnd(4u) == 0) (void)walk_link_window(&g_link, &g_xfer_w);
-    }
+    g_block_whole_ok++;
+    size_t bat = 0;
+    walk_rec br;
+    while (walk_block_next(&g_xfer_w, &bat, &br) != NULL) (void)br;
+    if (rnd(4u) == 0) (void)walk_link_window(&g_link, &g_xfer_w);
     g_whole = save_whole;
     free(block);
     free(samples);
@@ -440,13 +440,16 @@ static void fuzz_parse_round_kind(unsigned kind) {
         for (size_t i = 0; i < want; i++) body[i] = (uint8_t)g_vec[(off + i) % g_vec_n]; /* a window may be longer than the vector */
     }
     size_t behind = sample_bytes;
-    if (rnd(64u) == 0u && g_xfer_p.begun) h.w[WALK_H_SEQ] = g_xfer_p.last_seq + 2u + rnd(8u), seal(&h);
+    if (!want_block_whole && rnd(64u) == 0u && g_xfer_p.begun) h.w[WALK_H_SEQ] = g_xfer_p.last_seq + 2u + rnd(8u), seal(&h);
     const uint32_t h_seq = h.w[WALK_H_SEQ];
     const uint32_t h_dsp = h.w[WALK_H_FORMAT] >> 16 & 0xffu;
     for (unsigned i = 0; i < nblocks && each; i++) {
         memset(body + behind, (int)rnd(256), each);
         block_rec(&b, h_seq, h_dsp, i & 3u);
-        if (!want_block_whole && rnd(8u) == 0) b.w[WALK_B_WHAT] ^= 0x100u;
+        if (!want_block_whole) {
+            if (rnd(4u) == 0) flip_rec_bytes(&b);
+            else if (rnd(8u) == 0) b.w[WALK_B_WHAT] ^= 0x100u;
+        }
         memcpy(body + behind + each, &b, sizeof b);
         behind += each + sizeof b;
     }
@@ -467,9 +470,13 @@ static void fuzz_parse_round_kind(unsigned kind) {
     if (want_block_whole) {
         g_whole = 1;
         memset(&g_xfer_p, 0, sizeof g_xfer_p);
+        g_xfer_w.bytes = g_xfer_w.chunks = g_xfer_w.blocks = 0u;
+        head_rec(&h, fmt, h.w[WALK_H_FORMAT] >> 8 & 0xffu, h_dsp, h_seq, h.w[WALK_H_AT], sent, h.w[WALK_H_PLAN]);
+        tail_rec(&t, h_seq, sent, good, block_tail, WALK_DSP_IS_ON);
     }
     const size_t xn = pack_record_xfer(xfb, sizeof xfb, &h, NULL, 0);
     push_xfer(&g_xfer_p, &g_xfer_w, xfb, xn);
+    if (want_block_whole) assert(g_xfer_p.open);
     if ((radio_blocks && kind != 9) || kind == 8) {
         size_t off = 0;
         while (off < sample_bytes) {
@@ -478,6 +485,7 @@ static void fuzz_parse_round_kind(unsigned kind) {
             push_xfer(&g_xfer_p, &g_xfer_w, body + off, n);
             off += n;
         }
+        int blocks_ok = 1;
         size_t bo = sample_bytes;
         for (unsigned i = 0; i < nblocks && each; i++) {
             if (!want_block_whole && rnd(6u) == 0) {
@@ -486,11 +494,13 @@ static void fuzz_parse_round_kind(unsigned kind) {
                 flip_rec_bytes(&got);
                 memcpy(body + bo + each, &got, sizeof got);
             }
-            whole |= push_xfer(&g_xfer_p, &g_xfer_w, body + bo, each + sizeof b);
+            (void)push_xfer(&g_xfer_p, &g_xfer_w, body + bo, each + sizeof b);
+            if (want_block_whole && !g_xfer_p.open) blocks_ok = 0;
             bo += each + sizeof b;
         }
         pack_record_xfer(xfb, sizeof xfb, &t, NULL, 0);
-        whole |= push_xfer(&g_xfer_p, &g_xfer_w, xfb, WALK_REC_BYTES);
+        const int tail_ok = push_xfer(&g_xfer_p, &g_xfer_w, xfb, WALK_REC_BYTES);
+        whole = want_block_whole ? blocks_ok && tail_ok : tail_ok;
         if (want_block_whole) {
             g_block_whole_try++;
             assert(whole);
@@ -929,7 +939,8 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 8u; i++) fuzz_link_lock_round();
         walk_transfer_fuzz_hit_reset();
         memset(&g_xfer_p, 0, sizeof g_xfer_p);
-        static const walk_transfer_fuzz_hit fuzz_base;
+        walk_transfer_fuzz_hit fuzz_base;
+        memset(&fuzz_base, 0, sizeof fuzz_base);
         for (unsigned r = 0; r < rounds; r++) {
             if (r == 0) fuzz_parse_round_kind(18);
             else if (r == 1) fuzz_parse_round_kind(21);
@@ -945,8 +956,10 @@ int main(int argc, char **argv) {
             else if (r == 11) fuzz_feed_drop_round();
             else if (r == 12) fuzz_parse_round_kind(11);
             else if (r == 13) fuzz_parse_round_kind(19);
-            else if (r == 14) fuzz_parse_round_kind(20);
-            else if (rnd(12) == 0) fuzz_feed_round(r);
+            else if (r == 14) {
+                fuzz_parse_round_kind(20);
+                fuzz_base = *walk_transfer_fuzz_hits();
+            } else if (rnd(12) == 0) fuzz_feed_round(r);
             else if (rnd(14) == 0) fuzz_link_lock_round();
             else if (rnd(32) == 0) fuzz_parse_round_kind(19);
             else if (rnd(32) == 0) fuzz_parse_round_kind(20);
