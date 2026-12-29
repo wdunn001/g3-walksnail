@@ -17,6 +17,8 @@ jobs:
           repository: tinkerglass-org/tinkerglass
           ref: eb2565f912d19e5fab2853eb9e11d4b196644c86
           path: tinkerglass
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-numpy
       - name: Run host tests
         run: sh test/host-tests.sh
   build:
