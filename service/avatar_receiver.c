@@ -129,6 +129,8 @@ static void dsp_over(radio_rx *rx) {
     const uint8_t *data[AVATAR_BLOCKS];
     int words[AVATAR_BLOCKS];
     if (!rx->dsp_there) return;
+    if (rx->dsp_there == (1 << AVATAR_BLOCKS) - 1) RX_HIT(dsp_burst);
+    else RX_HIT(dsp_part);
     for (int k = 0; k < AVATAR_BLOCKS; k++) {
         data[k] = rx->data[k], words[k] = rx->dsp_width;
         if (!(rx->dsp_there >> k & 1)) rx->dsp_good[k] = 0;
@@ -291,7 +293,10 @@ static int radio_dsp(void *ctx, const walk_dsp_result *r) {
     }
     const int pairs = (int)(bytes / AVATAR_DSP_PAIR);
     const int k = (int)(b.w[WALK_B_WHAT] & 0xffu);
-    if (k >= AVATAR_BLOCKS) return -1;
+    if (k >= AVATAR_BLOCKS) {
+        RX_HIT(dsp_block);
+        return -1;
+    }
     if (rx->dsp_there && (b.w[WALK_B_SEQ] != rx->dsp_seq || rx->dsp_there >> k)) dsp_over(rx);
     rx->dsp_seq = b.w[WALK_B_SEQ], rx->dsp_width = 2 * pairs;
     rx->dsp_at = place(rx, r->tick) + (int32_t)b.w[WALK_B_START];
