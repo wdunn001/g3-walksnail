@@ -164,6 +164,7 @@ static void load_vector_once(void) {
 
 static walk_link g_link;
 static unsigned g_block_whole_try, g_block_whole_ok;
+static unsigned g_kind8_bad_block_toggle;
 
 /* n bytes of 8-bit samples of one antenna: the vector's burst where a window has it, silence around it */
 static void fill_iq(uint8_t *body, size_t n) {
@@ -351,12 +352,18 @@ static void fuzz_parse_round_kind(unsigned kind) {
         (void)deliver_window(&g_xfer_p, &g_xfer_w, &g_link, fmt, rnd(256u), 0u, seq1, rnd(2048u), chunks, chunks, rnd(100u), rnd(2u));
         return;
     }
+    if (kind == 8 && !walk_track_locked(&g_link.track)) {
+        for (unsigned k = 0; k < 24u && !walk_track_locked(&g_link.track); k++) fuzz_link_lock_round();
+        walk_track_pick(&g_link.track, walk_plan_pick(g_link.track.plan.pick));
+    }
     const uint32_t format = kind == 8 ? WALK_F_ONE8 : rnd(16u);
     const uint32_t pick = rnd(256u);
     const uint32_t dsp_hi = kind == 8 ? (rnd(6u) == 0u ? WALK_DSP_MOD | WALK_DSP_ONLY : WALK_DSP_MOD) : rnd(0x10000u);
     const uint32_t chunks = kind == 8 ? 2u + rnd(3u) : 1u + rnd(WALK_CHUNKS_MAX);
-    const uint32_t seq = rnd(0x10000u);
-    const uint32_t at = kind == 8 ? rnd(WALK_STREAM_WRAP) : (rnd(7u) == 0 ? rnd(0x10000u) + WALK_STREAM_WRAP : rnd(WALK_STREAM_WRAP));
+    const uint32_t seq = kind == 8 && g_xfer_p.begun ? g_xfer_p.last_seq + 1u + rnd(2u) : rnd(0x10000u);
+    const uint32_t at = kind == 8
+                            ? (g_link.track.plan.at < WALK_STREAM_WRAP ? g_link.track.plan.at : rnd(WALK_STREAM_WRAP))
+                            : (rnd(7u) == 0 ? rnd(0x10000u) + WALK_STREAM_WRAP : rnd(WALK_STREAM_WRAP));
     walk_rec h, t, b;
     head_rec(&h, format & 0xffu, pick & 0xffu, dsp_hi, seq, at, chunks, rnd(100u));
     if (kind != 8 && rnd(5u) == 0) flip_rec_bytes(&h);
@@ -450,11 +457,15 @@ static void fuzz_parse_round_kind(unsigned kind) {
     uint8_t *body = calloc(1, body_k + WALK_REC_BYTES);
     assert(body);
     for (size_t i = 0; i < sample_bytes && i < body_k; i++) body[i] = rnd_byte();
-    load_vector_once();
-    if (g_vec && sample_bytes >= 8192u) {
-        const size_t off = (size_t)rnd((uint32_t)(g_vec_n > 16384 ? g_vec_n - 16384 : 1));
-        const size_t want = sample_bytes < body_k ? sample_bytes : body_k;
-        for (size_t i = 0; i < want; i++) body[i] = (uint8_t)g_vec[(off + i) % g_vec_n]; /* a window may be longer than the vector */
+    if (kind == 8) {
+        fill_iq(body, sample_bytes);
+    } else {
+        load_vector_once();
+        if (g_vec && sample_bytes >= 8192u) {
+            const size_t off = (size_t)rnd((uint32_t)(g_vec_n > 16384 ? g_vec_n - 16384 : 1));
+            const size_t want = sample_bytes < body_k ? sample_bytes : body_k;
+            for (size_t i = 0; i < want; i++) body[i] = (uint8_t)g_vec[(off + i) % g_vec_n]; /* a window may be longer than the vector */
+        }
     }
     size_t behind = sample_bytes;
     if (!want_block_whole && rnd(64u) == 0u && g_xfer_p.begun) h.w[WALK_H_SEQ] = g_xfer_p.last_seq + 2u + rnd(8u), seal(&h);
@@ -466,6 +477,9 @@ static void fuzz_parse_round_kind(unsigned kind) {
         if (!want_block_whole) {
             if (rnd(4u) == 0) flip_rec_bytes(&b);
             else if (rnd(8u) == 0) b.w[WALK_B_WHAT] ^= 0x100u;
+        } else if (kind == 8 && i == 0u && (g_kind8_bad_block_toggle++ & 1u) == 0u) {
+            b.w[WALK_B_WHAT] ^= 0x100u; /* valid seal, wrong DSP field: deterministic walk_block_next fail coverage */
+            seal(&b);
         }
         memcpy(body + behind + each, &b, sizeof b);
         behind += each + sizeof b;
@@ -541,7 +555,7 @@ static void fuzz_parse_round_kind(unsigned kind) {
 
 static void fuzz_parse_round(unsigned round) {
     (void)round;
-    fuzz_parse_round_kind(rnd(18u)); /* kinds 0–17: generated or mutated headers only */
+    fuzz_parse_round_kind(rnd(19u)); /* kinds 0–18: generated or mutated headers only */
 }
 
 static void deliver_cut_window(void) {
@@ -572,6 +586,16 @@ static void mock_port_delete(mock_port *m) {
 
 static void mock_push(mock_port *m, const void *data, size_t n, int eof) {
     const uint8_t *p = data;
+    if (n == 0u) {
+        if (!eof) return;
+        pthread_mutex_lock(&m->lock);
+        assert(m->n < 256u);
+        const unsigned i = (m->first + m->n++) % 256u;
+        m->q[i].len = 0u;
+        m->q[i].eof = 1;
+        pthread_mutex_unlock(&m->lock);
+        return;
+    }
     while (n > 0u) {
         pthread_mutex_lock(&m->lock);
         assert(m->n < 256u);
