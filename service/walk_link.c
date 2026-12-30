@@ -231,10 +231,19 @@ static int dsp_window(walk_link *l, const walk_window *w) {
     return changed;
 }
 
+/* Headers are not checked for a valid pick; clamp before walk_format_ant and WALK_DSP_ANT shifts. */
+static uint32_t header_pick(uint32_t format, uint32_t pick) {
+    static const uint8_t picks[WALK_F_COUNT] = { 1, 2, 2, 4 };
+    pick = walk_plan_pick(pick);
+    if (format >= WALK_F_COUNT || pick >= picks[format]) return 0;
+    return pick;
+}
+
 /* The antenna whose start signal is most like itself: the DSP takes one */
 static uint32_t best_antenna(const walk_link *l, uint32_t format, uint32_t pick, int n) {
     int most = -1;
     uint32_t best = 0;
+    pick = header_pick(format, pick);
     for (uint32_t a = 0; a < walk_format_ants(format); a++) {
         const avatar_ci16 *const x[1] = { l->x[a] };
         avatar_found f;
@@ -246,7 +255,8 @@ static uint32_t best_antenna(const walk_link *l, uint32_t format, uint32_t pick,
 }
 
 int walk_link_window(walk_link *l, const walk_window *w) {
-    const uint32_t format = w->head.w[WALK_H_FORMAT] & 0xffu, pick = w->head.w[WALK_H_FORMAT] >> 8 & 0xffu;
+    const uint32_t format = w->head.w[WALK_H_FORMAT] & 0xffu;
+    const uint32_t pick = header_pick(format, w->head.w[WALK_H_FORMAT] >> 8 & 0xffu);
     const int ants = (int)walk_format_ants(format), n = (int)(w->chunks * WALK_CHUNK);
     const uint32_t at = w->head.w[WALK_H_AT];
     if (ants > 1 && !l->x[ants - 1]) return 0;
