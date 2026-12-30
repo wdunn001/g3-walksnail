@@ -1,7 +1,7 @@
 /*
  * walk_link_fuzz.c — deterministic structured fuzz of USB transfer records for walk_parse, walk_link_window and walk_feed.
  *
- * walk_link_fuzz [ROUNDS]
+ * walk_link_fuzz [ROUNDS]   (for each of the seeds; at least 350)
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -1038,7 +1038,9 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGALRM, on_alarm);
     alarm(540u);
-    const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : ROUNDS_DEFAULT;
+    /* fewer rounds than these do not reach every deep path with each seed, and the counters below would fail for that alone */
+    unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : ROUNDS_DEFAULT;
+    if (rounds < ROUNDS_DEFAULT) rounds = ROUNDS_DEFAULT;
     g_xfer_w.room = WALK_WINDOW_BYTES;
     g_xfer_w.data = malloc(g_xfer_w.room);
     assert(g_xfer_w.data);
@@ -1062,14 +1064,8 @@ int main(int argc, char **argv) {
         assert(base_p);
         const walk_transfer_fuzz_hit base = *base_p;
         for (unsigned r = 0; r < rounds; r++) {
-            /* The first two rounds are generated like the others, but of a kind and undamaged: whatever the seed draws later,
-             * the timer has turned, windows were lost, and a link has gone to the DSP and back */
-            if (r == 0) {
-                g_whole = 1;
-                fuzz_parse_round_kind(18);
-                g_whole = 0;
-            } else if (r == 1) fuzz_follow_round(0);
-            else if (rnd(12) == 0) fuzz_feed_round(r);
+            /* every round's kind is drawn from the seed: no round is put here to make a counter rise */
+            if (rnd(12) == 0) fuzz_feed_round(r);
             else fuzz_parse_round(r);
         }
         const walk_transfer_fuzz_hit *h = walk_transfer_fuzz_hits();
