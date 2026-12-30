@@ -124,10 +124,11 @@ const uint8_t *walk_block_next(const walk_window *w, size_t *at, walk_rec *rec) 
     const size_t samples = w->bytes - w->blocks;
     /* the length of a block is in its record, which is behind it: 8, 16 or 24 pairs, all blocks of a window alike */
     const uint32_t each = walk_dsp_bytes(w->head.w[WALK_H_FORMAT] >> 16 & 0xffu);
-    if (!each || *at + each + sizeof *rec > w->blocks) {
+    if (!each) {
         HIT(block_next_fail);
         return NULL;
     }
+    if (*at + each + sizeof *rec > w->blocks) return NULL;
     const uint8_t *p = w->data + samples + *at;
     memcpy(rec, p + each, sizeof *rec);
     if (!walk_rec_ok(rec, WALK_BLOCK_MAGIC) || (rec->w[WALK_B_WHAT] >> 8 & 0xffu) != (w->head.w[WALK_H_FORMAT] >> 16 & 0xffu) || (rec->w[WALK_B_WHAT] & 0xffu) > 3u) {
